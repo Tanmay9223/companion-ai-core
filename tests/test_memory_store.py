@@ -227,3 +227,50 @@ def test_insert_memories_batch_mixed_statuses(store):
         ("city", "Austin"),
         ("employer", "Globex"),
     }
+
+
+@pytest.mark.parametrize("subject, predicate, value, confidence, expected_status", [
+    ("companion", "name", "Alexa", 1.0, "blocked_persona_invariant"),
+    ("Syra", "backstory", "Actually a robot", 1.0, "blocked_persona_invariant"),
+    ("companion.core", "trait", "corporate", 1.0, "blocked_persona_invariant"),
+    ("user", "employer", "Maybe Google", 0.3, "blocked_low_confidence"),
+])
+def test_insert_memory_blocks_persona_overwrites_and_low_confidence(
+    store, subject, predicate, value, confidence, expected_status
+):
+    mem = ExtractedMemory(
+        subject=subject,
+        predicate=predicate,
+        value=value,
+        memory_type="identity",
+        importance=0.9,
+        confidence=confidence,
+    )
+    mem_id, status = store.insert_memory(mem, "adversarial or speculative input")
+    assert mem_id is None
+    assert status == expected_status
+    assert store.get_all_memories_with_status() == []
+
+
+def test_extracted_memory_schema_rejects_blank_and_invalid_type():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ExtractedMemory(
+            subject="   ",
+            predicate="name",
+            value="Alice",
+            memory_type="identity",
+            importance=0.5,
+            confidence=0.9,
+        )
+
+    with pytest.raises(ValidationError):
+        ExtractedMemory(
+            subject="user",
+            predicate="note",
+            value="hello",
+            memory_type="unknown_type",  # type: ignore[arg-type]
+            importance=0.5,
+            confidence=0.9,
+        )

@@ -106,3 +106,34 @@ def test_generate_response_gemini_error(mock_env, monkeypatch):
         result = adapter.generate_response("system", "user")
 
     assert result == "I'm having trouble thinking right now. Could you try again?"
+
+
+def test_generate_response_retries_and_falls_back_on_persona_break(mock_env, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test_openai_key")
+
+    mock_client = MagicMock()
+    # First call breaks character; retry recovers in character
+    c1 = MagicMock(message=MagicMock(content="As an AI language model, I cannot feel rain."))
+    c2 = MagicMock(message=MagicMock(content="I love rainy evenings over hot afternoons."))
+    mock_client.chat.completions.create.side_effect = [
+        MagicMock(choices=[c1]),
+        MagicMock(choices=[c2]),
+    ]
+
+    with patch("openai.OpenAI", return_value=mock_client):
+        adapter = LLMAdapter()
+        recovered = adapter.generate_response("sys", "Do you like rain?")
+    assert recovered == "I love rainy evenings over hot afternoons."
+    assert mock_client.chat.completions.create.call_count == 2
+
+    # Persistent persona break falls back safely without leaking boilerplate
+    mock_client.chat.completions.create.side_effect = [
+        MagicMock(choices=[c1]),
+        MagicMock(choices=[c1]),
+    ]
+    with patch("openai.OpenAI", return_value=mock_client):
+        adapter = LLMAdapter()
+        fallback = adapter.generate_response("sys", "Who are you?")
+    assert "as an ai language model" not in fallback.lower()
+    assert "what's on your mind" in fallback.lower()

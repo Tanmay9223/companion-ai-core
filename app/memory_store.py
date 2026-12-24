@@ -4,9 +4,16 @@ import datetime
 from .init_db import DB_PATH
 from .schema import ExtractedMemory
 
+_PROTECTED_COMPANION_SUBJECTS = frozenset({"companion", "syra"})
+_PROTECTED_COMPANION_PREDICATES = frozenset({
+    "name", "backstory", "physical_body", "identity", "traits", "invariants", "personality",
+})
+
+
 class MemoryStore:
-    def __init__(self, db_path=DB_PATH):
+    def __init__(self, db_path=DB_PATH, min_confidence: float = 0.5):
         self.db_path = db_path
+        self.min_confidence = min_confidence
         
     def _insert_memory_record(self, cursor, memory_id: str, memory: ExtractedMemory, source_text: str, now: str, supersedes_id: str = None):
         cursor.execute("""
@@ -21,7 +28,26 @@ class MemoryStore:
             source_text, memory.importance, now, now, now, "active", supersedes_id
         ))
 
+    def _is_blocked_memory(self, memory: ExtractedMemory) -> str | None:
+        """Enforce confidence floor and protect canonical companion persona invariants."""
+        if memory.confidence < self.min_confidence:
+            return "blocked_low_confidence"
+        subj_lower = memory.subject.strip().lower()
+        pred_lower = memory.predicate.strip().lower()
+        if not subj_lower.startswith("user") and (
+            subj_lower in _PROTECTED_COMPANION_SUBJECTS
+            or subj_lower.startswith("companion.")
+            or subj_lower.startswith("syra.")
+            or pred_lower in _PROTECTED_COMPANION_PREDICATES
+        ):
+            return "blocked_persona_invariant"
+        return None
+
     def _insert_single_memory(self, cursor, memory: ExtractedMemory, source_text: str, now: str):
+        blocked_reason = self._is_blocked_memory(memory)
+        if blocked_reason is not None:
+            return None, blocked_reason
+
         memory_id = str(uuid.uuid4())
         
         # Phase 4: Contradiction & Duplicate Resolution

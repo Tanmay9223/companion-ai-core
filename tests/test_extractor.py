@@ -48,8 +48,10 @@ def test_extractor_openai_success(clean_env, monkeypatch):
 
     mock_openai_cls.assert_called_once_with(api_key="test-openai-key")
     assert result == expected
-    prompt = mock_client.beta.chat.completions.parse.call_args.kwargs["messages"][0]["content"]
-    assert "I work at Acme Corp" in prompt
+    messages = mock_client.beta.chat.completions.parse.call_args.kwargs["messages"]
+    assert messages[0]["role"] == "system"
+    assert messages[1]["role"] == "user"
+    assert "<user_message>\nI work at Acme Corp\n</user_message>" in messages[1]["content"]
 
 
 def test_extractor_openai_error_returns_empty(clean_env, monkeypatch):
@@ -90,9 +92,12 @@ def test_extractor_gemini_strips_fences_and_applies_defaults(clean_env, monkeypa
     assert len(result.memories) == 1
     mem = result.memories[0]
     assert (mem.subject, mem.predicate, mem.value) == ("user.sister", "name", "Neha")
-    assert mem.memory_type == "identity"
+    assert result.memories[0].memory_type == "identity"
     assert mem.importance == 0.5
     assert mem.confidence == 0.8
+    call_kwargs = mock_client.models.generate_content.call_args.kwargs
+    assert call_kwargs["config"].system_instruction
+    assert "<user_message>\nMy sister Neha is here\n</user_message>" in call_kwargs["contents"][0].parts[0].text
 
 
 @pytest.mark.parametrize("raw_output", [

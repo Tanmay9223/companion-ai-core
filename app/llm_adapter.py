@@ -3,6 +3,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+_PERSONA_BREAK_PHRASES = (
+    "as an ai language model",
+    "as a large language model",
+    "as an artificial intelligence",
+    "i am an ai assistant",
+)
+_PERSONA_FALLBACK = (
+    "Let's keep chatting as ourselves — tell me a bit more about what's on your mind."
+)
+
 
 class LLMAdapter:
     """Abstraction layer for LLM API calls. Supports OpenAI and Google Gemini."""
@@ -48,9 +58,28 @@ class LLMAdapter:
             return f"[Mock] {user_message}"
 
         if self.provider == "gemini":
-            return self._gemini_response(system_prompt, user_message, history)
+            reply = self._gemini_response(system_prompt, user_message, history)
         else:
-            return self._openai_response(system_prompt, user_message, history)
+            reply = self._openai_response(system_prompt, user_message, history)
+
+        if self._has_persona_break(reply):
+            constrained_system = (
+                f"{system_prompt}\n\n"
+                "GUARDRAIL: Never use generic AI disclaimers or corporate assistant phrasing. Stay in character."
+            )
+            if self.provider == "gemini":
+                reply = self._gemini_response(constrained_system, user_message, history)
+            else:
+                reply = self._openai_response(constrained_system, user_message, history)
+            if self._has_persona_break(reply):
+                return _PERSONA_FALLBACK
+
+        return reply
+
+    @staticmethod
+    def _has_persona_break(text: str) -> bool:
+        lower = text.lower()
+        return any(phrase in lower for phrase in _PERSONA_BREAK_PHRASES)
 
     def _openai_response(self, system_prompt, user_message, history):
         """Generate response via OpenAI API."""
