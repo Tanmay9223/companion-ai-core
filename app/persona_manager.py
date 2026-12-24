@@ -8,7 +8,8 @@ class PersonaManager:
     def _load_persona(self):
         try:
             with open(self.config_path, 'r') as f:
-                return yaml.safe_load(f)
+                data = yaml.safe_load(f)
+                return data if isinstance(data, dict) else {}
         except Exception as e:
             print(f"[Warning] Could not load persona config: {e}")
             return {}

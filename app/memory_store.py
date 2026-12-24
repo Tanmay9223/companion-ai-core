@@ -33,7 +33,7 @@ class MemoryStore:
         
         if existing:
             old_mem = existing[0]
-            if old_mem['value'].lower() == memory.value.lower():
+            if old_mem['value'].strip().lower() == memory.value.strip().lower():
                 # Duplicate
                 cursor.execute("UPDATE memories SET last_accessed_at = ? WHERE id = ?", (now, old_mem['id']))
                 return old_mem['id'], "duplicate"
@@ -52,7 +52,7 @@ class MemoryStore:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
-        now = datetime.datetime.utcnow().isoformat()
+        now = datetime.datetime.now(datetime.UTC).isoformat()
         
         mem_id, status = self._insert_single_memory(cursor, memory, source_text, now)
 
@@ -65,7 +65,7 @@ class MemoryStore:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
-        now = datetime.datetime.utcnow().isoformat()
+        now = datetime.datetime.now(datetime.UTC).isoformat()
         results = []
         for memory in memories:
             mem_id, status = self._insert_single_memory(cursor, memory, source_text, now)
@@ -138,7 +138,7 @@ class MemoryStore:
         passed their useful window are retired from active retrieval while
         remaining in the database for historical reference.
         """
-        now = datetime.datetime.utcnow()
+        now = datetime.datetime.now(datetime.UTC)
         cutoff = (now - datetime.timedelta(days=max_age_days)).isoformat()
 
         conn = sqlite3.connect(self.db_path)

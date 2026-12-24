@@ -63,7 +63,7 @@ def setup_db():
 
 def insert_backdated(db_path, memory_dict, source_text, days_old):
     """Insert a memory with a backdated created_at timestamp."""
-    old_date = (datetime.datetime.utcnow() - datetime.timedelta(days=days_old)).isoformat()
+    old_date = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days_old)).isoformat()
     mem_id = str(uuid.uuid4())
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()

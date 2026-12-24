@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from .init_db import DB_PATH
 
@@ -7,7 +8,10 @@ class MemoryRetriever:
         
     def retrieve_relevant_memories(self, query: str, top_k: int = 3):
         # MVP Retrieval Strategy: Keyword matching + importance + recency
-        keywords = set(word.lower() for word in query.split() if len(word) > 3)
+        keywords = {
+            word for word in re.findall(r"\b\w+\b", query.lower())
+            if len(word) > 3
+        }
         
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
@@ -39,7 +43,7 @@ class MemoryRetriever:
             # Keyword score — search across all textual fields
             text_to_search = (
                 f"{memory['subject']} {memory['predicate']} {memory['value']} "
-                f"{memory.get('source_text', '')} {memory.get('memory_type', '')}"
+                f"{memory.get('source_text') or ''} {memory.get('memory_type') or ''}"
             ).lower()
             keyword_score = sum(1 for kw in keywords if kw in text_to_search) * 1.5
             
