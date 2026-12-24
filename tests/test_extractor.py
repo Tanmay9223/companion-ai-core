@@ -1,167 +1,127 @@
-import os
 import json
-import sys
-from types import ModuleType
 from unittest.mock import MagicMock, patch
+
 import pytest
 
 from app.extractor import MemoryExtractor
-from app.schema import ExtractionResult, ExtractedMemory
+from app.schema import ExtractedMemory, ExtractionResult
+
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    # Remove relevant environment variables to ensure clean state
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
 
+
 def test_extractor_no_api_key(clean_env):
     extractor = MemoryExtractor()
     result = extractor.extract_memories("Hello world")
+    assert result == ExtractionResult(is_memory_worthy=False, memories=[])
 
-    assert not result.is_memory_worthy
-    assert len(result.memories) == 0
 
 def test_extractor_openai_success(clean_env, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
 
-    # We create mock module
-    openai_mock = MagicMock()
-    sys.modules["openai"] = openai_mock
+    expected = ExtractionResult(
+        is_memory_worthy=True,
+        memories=[
+            ExtractedMemory(
+                subject="user",
+                predicate="employer",
+                value="Acme Corp",
+                memory_type="employment",
+                importance=0.8,
+                confidence=0.9,
+            )
+        ],
+    )
+    mock_client = MagicMock()
+    mock_client.beta.chat.completions.parse.return_value = MagicMock(
+        choices=[MagicMock(message=MagicMock(parsed=expected))]
+    )
 
-    try:
+    with patch("openai.OpenAI", return_value=mock_client) as mock_openai_cls:
         extractor = MemoryExtractor()
-
-        # Setup mock return value
-        mock_parsed_result = ExtractionResult(
-            is_memory_worthy=True,
-            memories=[
-                ExtractedMemory(
-                    subject="user",
-                    predicate="employer",
-                    value="Acme Corp",
-                    memory_type="employment",
-                    importance=0.8,
-                    confidence=0.9
-                )
-            ]
-        )
-
-        mock_message = MagicMock()
-        mock_message.parsed = mock_parsed_result
-
-        mock_choice = MagicMock()
-        mock_choice.message = mock_message
-
-        mock_response = MagicMock()
-        mock_response.choices = [mock_choice]
-
-        mock_client_instance = MagicMock()
-        mock_client_instance.beta.chat.completions.parse.return_value = mock_response
-
-        extractor.client = mock_client_instance
-
         result = extractor.extract_memories("I work at Acme Corp")
 
-        assert result.is_memory_worthy
-        assert len(result.memories) == 1
-        assert result.memories[0].value == "Acme Corp"
-        mock_client_instance.beta.chat.completions.parse.assert_called_once()
-    finally:
-        del sys.modules["openai"]
+    mock_openai_cls.assert_called_once_with(api_key="test-openai-key")
+    assert result == expected
+    prompt = mock_client.beta.chat.completions.parse.call_args.kwargs["messages"][0]["content"]
+    assert "I work at Acme Corp" in prompt
 
-def test_extractor_gemini_success(clean_env, monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "gemini")
-    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
 
-    google_mock = MagicMock()
-    sys.modules["google"] = google_mock
-    sys.modules["google.genai"] = MagicMock()
-    sys.modules["google.genai.types"] = MagicMock()
-
-    try:
-        extractor = MemoryExtractor()
-
-        # Setup mock return value for gemini text (JSON string)
-        json_response = json.dumps({
-            "is_memory_worthy": True,
-            "memories": [
-                {
-                    "subject": "user.sister",
-                    "predicate": "name",
-                    "value": "Neha",
-                    "memory_type": "relationship",
-                    "importance": 0.7,
-                    "confidence": 0.95
-                }
-            ]
-        })
-
-        mock_response = MagicMock()
-        mock_response.text = f"```json\n{json_response}\n```"
-
-        mock_client_instance = MagicMock()
-        mock_client_instance.models.generate_content.return_value = mock_response
-
-        extractor.client = mock_client_instance
-
-        result = extractor.extract_memories("My sister Neha is here")
-
-        assert result.is_memory_worthy
-        assert len(result.memories) == 1
-        assert result.memories[0].value == "Neha"
-        assert result.memories[0].subject == "user.sister"
-        mock_client_instance.models.generate_content.assert_called_once()
-    finally:
-        del sys.modules["google"]
-        del sys.modules["google.genai"]
-        del sys.modules["google.genai.types"]
-
-def test_extractor_openai_error_handling(clean_env, monkeypatch):
+def test_extractor_openai_error_returns_empty(clean_env, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
 
-    openai_mock = MagicMock()
-    sys.modules["openai"] = openai_mock
+    mock_client = MagicMock()
+    mock_client.beta.chat.completions.parse.side_effect = RuntimeError("API failure")
 
-    try:
+    with patch("openai.OpenAI", return_value=mock_client):
         extractor = MemoryExtractor()
-
-        mock_client_instance = MagicMock()
-        mock_client_instance.beta.chat.completions.parse.side_effect = Exception("API failure")
-
-        extractor.client = mock_client_instance
-
         result = extractor.extract_memories("I work at Acme Corp")
 
-        assert not result.is_memory_worthy
-        assert len(result.memories) == 0
-    finally:
-        del sys.modules["openai"]
+    assert result == ExtractionResult(is_memory_worthy=False, memories=[])
 
-def test_extractor_gemini_error_handling(clean_env, monkeypatch):
+
+def test_extractor_gemini_strips_fences_and_applies_defaults(clean_env, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "gemini")
     monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
 
-    google_mock = MagicMock()
-    sys.modules["google"] = google_mock
-    sys.modules["google.genai"] = MagicMock()
-    sys.modules["google.genai.types"] = MagicMock()
+    payload = {
+        "is_memory_worthy": True,
+        "memories": [
+            {"subject": "user.sister", "predicate": "name", "value": "Neha"}
+        ],
+    }
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = MagicMock(
+        text=f"```json\n{json.dumps(payload)}\n```"
+    )
 
-    try:
+    with patch("google.genai.Client", return_value=mock_client) as mock_client_cls:
         extractor = MemoryExtractor()
-
-        mock_client_instance = MagicMock()
-        mock_client_instance.models.generate_content.side_effect = Exception("API failure")
-
-        extractor.client = mock_client_instance
-
         result = extractor.extract_memories("My sister Neha is here")
 
-        assert not result.is_memory_worthy
-        assert len(result.memories) == 0
-    finally:
-        del sys.modules["google"]
-        del sys.modules["google.genai"]
-        del sys.modules["google.genai.types"]
+    mock_client_cls.assert_called_once_with(api_key="test-google-key")
+    assert result.is_memory_worthy is True
+    assert len(result.memories) == 1
+    mem = result.memories[0]
+    assert (mem.subject, mem.predicate, mem.value) == ("user.sister", "name", "Neha")
+    assert mem.memory_type == "identity"
+    assert mem.importance == 0.5
+    assert mem.confidence == 0.8
+
+
+@pytest.mark.parametrize("raw_output", [
+    "not valid json {{{",
+    json.dumps({"is_memory_worthy": True, "memories": [{"subject": "user"}]}),
+])
+def test_extractor_gemini_malformed_or_incomplete_returns_empty(clean_env, monkeypatch, raw_output):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = MagicMock(text=raw_output)
+
+    with patch("google.genai.Client", return_value=mock_client):
+        extractor = MemoryExtractor()
+        result = extractor.extract_memories("Something")
+
+    assert result == ExtractionResult(is_memory_worthy=False, memories=[])
+
+
+def test_extractor_gemini_error_returns_empty(clean_env, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = RuntimeError("API failure")
+
+    with patch("google.genai.Client", return_value=mock_client):
+        extractor = MemoryExtractor()
+        result = extractor.extract_memories("My sister Neha is here")
+
+    assert result == ExtractionResult(is_memory_worthy=False, memories=[])

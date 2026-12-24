@@ -1,228 +1,229 @@
-import os
 import sqlite3
+
 import pytest
+
+from app.init_db import init_db
 from app.memory_store import MemoryStore
 from app.schema import ExtractedMemory
-from app.init_db import init_db
 
-TEST_DB = "test_memory.sqlite"
 
 @pytest.fixture
-def store():
-    # Setup
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
-    init_db(TEST_DB)
-    
-    yield MemoryStore(db_path=TEST_DB)
-    
-    # Teardown
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
+def db_path(tmp_path):
+    path = str(tmp_path / "test_memory.sqlite")
+    init_db(path)
+    return path
 
-def test_insert_new_memory(store):
+
+@pytest.fixture
+def store(db_path):
+    return MemoryStore(db_path=db_path)
+
+
+def test_insert_and_persist_across_restart(db_path, store):
     mem = ExtractedMemory(
         subject="user.sister",
         predicate="name",
         value="Neha",
         memory_type="relationship",
         importance=0.8,
-        confidence=1.0
+        confidence=1.0,
     )
     mem_id, status = store.insert_memory(mem, "My sister's name is Neha")
     assert status == "new"
-    
-    active = store.get_all_active_memories()
-    assert len(active) == 1
-    assert active[0]['value'] == "Neha"
 
-def test_duplicate_memory(store):
-    mem = ExtractedMemory(
-        subject="user.sister",
-        predicate="name",
-        value="Neha",
-        memory_type="relationship",
-        importance=0.8,
-        confidence=1.0
-    )
-    store.insert_memory(mem, "My sister's name is Neha")
-    
-    mem_id, status = store.insert_memory(mem, "Like I said, my sister is Neha")
-    assert status == "duplicate"
-    
-    active = store.get_all_active_memories()
+    # Simulate process restart with a fresh MemoryStore instance
+    restarted_store = MemoryStore(db_path=db_path)
+    active = restarted_store.get_all_active_memories()
     assert len(active) == 1
+    assert active[0]["id"] == mem_id
+    assert active[0]["value"] == "Neha"
+    assert active[0]["source_text"] == "My sister's name is Neha"
 
-def test_contradiction_supersession(store):
+
+def test_duplicate_memory_ignores_case_whitespace_and_updates_access(db_path, store):
     mem1 = ExtractedMemory(
         subject="user",
         predicate="employer",
-        value="Acme",
+        value="Google",
         memory_type="employment",
-        importance=0.8,
-        confidence=1.0
+        importance=0.9,
+        confidence=1.0,
     )
-    mem1_id, _ = store.insert_memory(mem1, "I work at Acme")
-    
-    mem2 = ExtractedMemory(
-        subject="user",
-        predicate="employer",
-        value="Globex",
-        memory_type="employment",
-        importance=0.8,
-        confidence=1.0
-    )
-    mem2_id, status = store.insert_memory(mem2, "I quit and now work at Globex")
-    assert status == "superseded"
-    
-    active = store.get_all_active_memories()
-    assert len(active) == 1
-    assert active[0]['value'] == "Globex"
-    assert active[0]['supersedes_id'] == mem1_id
-    
-    # Check historical status of first memory
-    conn = sqlite3.connect(TEST_DB)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT status FROM memories WHERE id = ?", (mem1_id,))
-    old_status = cursor.fetchone()['status']
+    mem1_id, status1 = store.insert_memory(mem1, "I work at Google")
+    assert status1 == "new"
+
+    original = store.get_all_active_memories()[0]
+    old_ts = "2020-01-01T00:00:00+00:00"
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE memories SET last_accessed_at = ? WHERE id = ?", (old_ts, mem1_id))
+    conn.commit()
     conn.close()
-    
-    assert old_status == "superseded"
 
-    # Test get_superseded_chain
-    chain = store.get_superseded_chain(mem2_id)
-    assert len(chain) == 2
-    assert chain[0]['id'] == mem2_id
-    assert chain[0]['value'] == "Globex"
-    assert chain[1]['id'] == mem1_id
-    assert chain[1]['value'] == "Acme"
-
-    # Test get_superseded_chain with older memory
-    chain_old = store.get_superseded_chain(mem1_id)
-    assert len(chain_old) == 1
-    assert chain_old[0]['id'] == mem1_id
-    assert chain_old[0]['value'] == "Acme"
-
-    # Test get_superseded_chain with non-existent memory
-    chain_none = store.get_superseded_chain("nonexistent")
-    assert len(chain_none) == 0
-
-def test_get_all_memories_with_status(store):
-    # Insert first memory
-    mem1 = ExtractedMemory(
-        subject="user",
-        predicate="favorite_color",
-        value="blue",
-        memory_type="preference",
-        importance=0.5,
-        confidence=1.0
-    )
-    mem1_id, _ = store.insert_memory(mem1, "My favorite color is blue")
-
-    # Insert a new memory to supersede the first
     mem2 = ExtractedMemory(
         subject="user",
-        predicate="favorite_color",
-        value="red",
-        memory_type="preference",
-        importance=0.6,
-        confidence=1.0
+        predicate="employer",
+        value="  google  ",
+        memory_type="employment",
+        importance=0.9,
+        confidence=1.0,
     )
-    mem2_id, _ = store.insert_memory(mem2, "Actually, I like red more now")
+    mem2_id, status2 = store.insert_memory(mem2, "Still at google")
+    assert status2 == "duplicate"
+    assert mem2_id == mem1_id
 
-    # Insert another unrelated active memory
-    mem3 = ExtractedMemory(
-        subject="user",
-        predicate="hobby",
-        value="reading",
-        memory_type="interest",
-        importance=0.7,
-        confidence=1.0
+    all_mems = store.get_all_memories_with_status()
+    assert len(all_mems) == 1
+    assert all_mems[0]["status"] == "active"
+    assert all_mems[0]["last_accessed_at"] > old_ts
+    assert all_mems[0]["created_at"] == original["created_at"]
+    assert all_mems[0]["updated_at"] == original["updated_at"]
+
+
+def test_multi_step_contradiction_supersession_chain(db_path, store):
+    id1, s1 = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="employer", value="Acme",
+            memory_type="employment", importance=0.8, confidence=1.0,
+        ),
+        "I work at Acme",
     )
-    mem3_id, _ = store.insert_memory(mem3, "I enjoy reading books")
+    id2, s2 = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="employer", value="Globex",
+            memory_type="employment", importance=0.8, confidence=1.0,
+        ),
+        "Moved to Globex",
+    )
+    id3, s3 = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="employer", value="Initech",
+            memory_type="employment", importance=0.8, confidence=1.0,
+        ),
+        "Now at Initech",
+    )
+    assert (s1, s2, s3) == ("new", "superseded", "superseded")
 
-    # Retrieve all memories
-    all_memories = store.get_all_memories_with_status()
+    # Verify persistence after restart
+    restarted = MemoryStore(db_path=db_path)
+    active = restarted.get_all_active_memories()
+    assert len(active) == 1
+    assert active[0]["id"] == id3
+    assert active[0]["value"] == "Initech"
 
-    # We should have 3 memories in total
-    assert len(all_memories) == 3
+    chain = restarted.get_superseded_chain(id3)
+    assert [(m["id"], m["value"], m["status"]) for m in chain] == [
+        (id3, "Initech", "active"),
+        (id2, "Globex", "superseded"),
+        (id1, "Acme", "superseded"),
+    ]
+    assert len(restarted.get_superseded_chain(id1)) == 1
+    assert restarted.get_superseded_chain("nonexistent") == []
 
-    # They should be ordered by created_at DESC (most recent first)
-    assert all_memories[0]['id'] == mem3_id
-    assert all_memories[1]['id'] == mem2_id
-    assert all_memories[2]['id'] == mem1_id
 
-    # Verify statuses
-    assert all_memories[0]['status'] == "active"
-    assert all_memories[1]['status'] == "active"
-    assert all_memories[2]['status'] == "superseded"
+def test_get_all_memories_with_status_and_expired_excluded_from_active(db_path, store):
+    mem1_id, _ = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="favorite_color", value="blue",
+            memory_type="preference", importance=0.5, confidence=1.0,
+        ),
+        "My favorite color is blue",
+    )
+    mem2_id, _ = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="favorite_color", value="red",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "Actually, I like red more now",
+    )
+    mem3_id, _ = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="hobby", value="reading",
+            memory_type="interest", importance=0.7, confidence=1.0,
+        ),
+        "I enjoy reading books",
+    )
+    # Ensure deterministic created_at ordering and mark mem3 expired
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE memories SET created_at = '2026-01-01T00:00:01+00:00' WHERE id = ?", (mem1_id,))
+    conn.execute("UPDATE memories SET created_at = '2026-01-01T00:00:02+00:00' WHERE id = ?", (mem2_id,))
+    conn.execute(
+        "UPDATE memories SET status = 'expired', created_at = '2026-01-01T00:00:03+00:00' WHERE id = ?",
+        (mem3_id,),
+    )
+    conn.commit()
+    conn.close()
 
-    # Retrieve without superseded memories
-    active_only_memories = store.get_all_memories_with_status(include_superseded=False)
+    all_mems = store.get_all_memories_with_status()
+    assert [(m["id"], m["status"]) for m in all_mems] == [
+        (mem3_id, "expired"),
+        (mem2_id, "active"),
+        (mem1_id, "superseded"),
+    ]
 
-    # We should have 2 memories in total
-    assert len(active_only_memories) == 2
+    without_superseded = store.get_all_memories_with_status(include_superseded=False)
+    assert [m["id"] for m in without_superseded] == [mem3_id, mem2_id]
 
-    # They should be ordered by created_at DESC
-    assert active_only_memories[0]['id'] == mem3_id
-    assert active_only_memories[1]['id'] == mem2_id
+    active_only = store.get_all_active_memories()
+    assert [m["id"] for m in active_only] == [mem2_id]
 
-    # Verify statuses are active
-    assert active_only_memories[0]['status'] == "active"
-    assert active_only_memories[1]['status'] == "active"
 
 def test_get_all_active_memories_with_filters(store):
-    mem1 = ExtractedMemory(
-        subject="user",
-        predicate="favorite_color",
-        value="blue",
-        memory_type="preference",
-        importance=0.5,
-        confidence=1.0
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="favorite_color", value="blue",
+            memory_type="preference", importance=0.5, confidence=1.0,
+        ),
+        "My favorite color is blue",
     )
-    store.insert_memory(mem1, "My favorite color is blue")
-
-    mem2 = ExtractedMemory(
-        subject="user.sister",
-        predicate="name",
-        value="Neha",
-        memory_type="relationship",
-        importance=0.8,
-        confidence=1.0
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user.sister", predicate="name", value="Neha",
+            memory_type="relationship", importance=0.8, confidence=1.0,
+        ),
+        "My sister's name is Neha",
     )
-    store.insert_memory(mem2, "My sister's name is Neha")
-
-    mem3 = ExtractedMemory(
-        subject="user",
-        predicate="hobby",
-        value="reading",
-        memory_type="interest",
-        importance=0.7,
-        confidence=1.0
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="hobby", value="reading",
+            memory_type="interest", importance=0.7, confidence=1.0,
+        ),
+        "I enjoy reading books",
     )
-    store.insert_memory(mem3, "I enjoy reading books")
 
-    # Filter by subject
-    mems = store.get_all_active_memories(subject="user")
-    assert len(mems) == 2
-    assert any(m['predicate'] == "favorite_color" for m in mems)
-    assert any(m['predicate'] == "hobby" for m in mems)
+    assert len(store.get_all_active_memories(subject="user")) == 2
+    assert [m["value"] for m in store.get_all_active_memories(predicate="name")] == ["Neha"]
+    assert [m["value"] for m in store.get_all_active_memories(subject="user", predicate="hobby")] == ["reading"]
+    assert store.get_all_active_memories(subject="user.brother") == []
+    assert store.get_all_active_memories(subject="user", predicate="name") == []
 
-    # Filter by predicate
-    mems = store.get_all_active_memories(predicate="name")
-    assert len(mems) == 1
-    assert mems[0]['subject'] == "user.sister"
-    assert mems[0]['value'] == "Neha"
 
-    # Filter by subject and predicate
-    mems = store.get_all_active_memories(subject="user", predicate="hobby")
-    assert len(mems) == 1
-    assert mems[0]['value'] == "reading"
+def test_insert_memories_batch_mixed_statuses(store):
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="city", value="Austin",
+            memory_type="identity", importance=0.8, confidence=1.0,
+        ),
+        "I live in Austin",
+    )
+    batch = [
+        ExtractedMemory(
+            subject="user", predicate="city", value="austin ",
+            memory_type="identity", importance=0.8, confidence=1.0,
+        ),
+        ExtractedMemory(
+            subject="user", predicate="employer", value="Acme",
+            memory_type="employment", importance=0.9, confidence=1.0,
+        ),
+        ExtractedMemory(
+            subject="user", predicate="employer", value="Globex",
+            memory_type="employment", importance=0.9, confidence=1.0,
+        ),
+    ]
+    results = store.insert_memories(batch, "Moved from Acme to Globex while in Austin")
+    assert [r[2] for r in results] == ["duplicate", "new", "superseded"]
 
-    # Filter with no results
-    mems = store.get_all_active_memories(subject="user.brother")
-    assert len(mems) == 0
-
-    mems = store.get_all_active_memories(subject="user", predicate="name")
-    assert len(mems) == 0
+    active = store.get_all_active_memories()
+    assert {(m["predicate"], m["value"]) for m in active} == {
+        ("city", "Austin"),
+        ("employer", "Globex"),
+    }

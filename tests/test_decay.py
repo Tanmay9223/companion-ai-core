@@ -1,71 +1,71 @@
-import os
-import sqlite3
 import datetime
+import sqlite3
+import uuid
+
 import pytest
+
 from app.memory_store import MemoryStore
+from app.retriever import MemoryRetriever
 from app.schema import ExtractedMemory
 from tests.utils.db import create_test_db
 
-TEST_DB = "test_decay.sqlite"
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "test_decay.sqlite")
+    create_test_db(path)
+    return path
 
 
 @pytest.fixture
-def store():
-    create_test_db(TEST_DB)
-
-    yield MemoryStore(db_path=TEST_DB)
-
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
+def store(db_path):
+    return MemoryStore(db_path=db_path)
 
 
-def _insert_old_memory(db_path, subject, predicate, value, memory_type, days_old):
-    """Helper to insert a memory with a backdated created_at."""
-    import uuid
-    old_date = (datetime.datetime.utcnow() - datetime.timedelta(days=days_old)).isoformat()
+def _insert_old_memory(db_path, subject, predicate, value, memory_type, days_old, status="active"):
+    old_date = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days_old)).isoformat()
     conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
     mem_id = str(uuid.uuid4())
-    cursor.execute("""
-        INSERT INTO memories (
-            id, namespace, subject, predicate, value, memory_type,
-            source_text, importance, created_at, updated_at, last_accessed_at, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        mem_id, "user", subject, predicate, value, memory_type,
-        "test", 0.5, old_date, old_date, old_date, "active",
-    ))
+    conn.execute(
+        """INSERT INTO memories (
+               id, namespace, subject, predicate, value, memory_type,
+               source_text, importance, created_at, updated_at, last_accessed_at, status
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (mem_id, "user", subject, predicate, value, memory_type,
+         value, 0.5, old_date, old_date, old_date, status),
+    )
     conn.commit()
     conn.close()
     return mem_id
 
 
-def test_decay_expires_old_plans(store):
-    # Insert a plan from 60 days ago
-    _insert_old_memory(TEST_DB, "user", "interview", "Acme next Thursday", "plan", 60)
-    # Insert a recent plan
-    store.insert_memory(
-        ExtractedMemory(
-            subject="user", predicate="trip", value="Paris next month",
-            memory_type="plan", importance=0.6, confidence=1.0,
-        ),
-        source_text="Going to Paris next month",
+def test_decay_expires_old_plans_and_events_at_boundary(db_path, store):
+    _insert_old_memory(db_path, "user", "interview", "Acme next Thursday", "plan", 31)
+    _insert_old_memory(db_path, "user", "concert", "Rock show", "event", 45)
+    _insert_old_memory(db_path, "user", "trip", "Paris next month", "plan", 29)
+    superseded_id = _insert_old_memory(
+        db_path, "user", "old_plan", "Canceled flight", "plan", 90, status="superseded"
     )
 
     expired = store.decay_stale_memories(max_age_days=30)
-    assert expired == 1  # Only the 60-day-old plan
+    assert expired == 2
 
     active = store.get_all_active_memories()
-    assert len(active) == 1
-    assert active[0]["value"] == "Paris next month"
+    assert [m["value"] for m in active] == ["Paris next month"]
+
+    # Superseded rows remain superseded (never overwritten to expired)
+    conn = sqlite3.connect(db_path)
+    status = conn.execute("SELECT status FROM memories WHERE id = ?", (superseded_id,)).fetchone()[0]
+    conn.close()
+    assert status == "superseded"
+
+    # Expired memories are excluded from retrieval
+    retriever = MemoryRetriever(db_path=db_path)
+    assert retriever.retrieve_relevant_memories("Acme interview") == []
 
 
-def test_decay_does_not_expire_identity_facts(store):
-    # Identity facts should never decay even if old
-    _insert_old_memory(TEST_DB, "user", "name", "Tanmay", "identity", 90)
+def test_decay_does_not_expire_identity_facts(db_path, store):
+    _insert_old_memory(db_path, "user", "name", "Tanmay", "identity", 90)
 
-    expired = store.decay_stale_memories(max_age_days=30)
-    assert expired == 0
-
-    active = store.get_all_active_memories()
-    assert len(active) == 1
+    assert store.decay_stale_memories(max_age_days=30) == 0
+    assert [m["value"] for m in store.get_all_active_memories()] == ["Tanmay"]

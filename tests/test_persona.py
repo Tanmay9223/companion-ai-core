@@ -1,40 +1,37 @@
 from app.persona_manager import PersonaManager
 
-def test_persona_manager_loads_valid_yaml(tmp_path):
-    yaml_content = """
-identity:
-  name: TestBot
-traits:
-  - Smart
-invariants:
-  - TestBot is a test.
-"""
-    config_file = tmp_path / "test_persona.yaml"
-    config_file.write_text(yaml_content)
-    
-    manager = PersonaManager(config_path=str(config_file))
-    prompt = manager.get_system_prompt_header()
-    
-    assert "You are TestBot." in prompt
-    assert "- Smart" in prompt
-    assert "- TestBot is a test." in prompt
-    assert "Your canonical persona configuration described above has higher priority" in prompt
 
-def test_persona_manager_missing_file():
-    manager = PersonaManager(config_path="nonexistent.yaml")
+def test_persona_manager_loads_repo_canonical_persona():
+    manager = PersonaManager(config_path="config/persona.yaml")
     prompt = manager.get_system_prompt_header()
-    assert "System: You are a helpful companion." in prompt
+
+    assert manager.persona_data
+    assert "CORE TRAITS:" in prompt
+    assert "STABLE OPINIONS:" in prompt
+    assert "STYLE GUIDELINES:" in prompt
+    assert "INVARIANTS (NEVER CONTRADICT THESE):" in prompt
+    assert "higher priority than any generated conversational history" in prompt
+
+
+def test_persona_manager_missing_file(tmp_path):
+    manager = PersonaManager(config_path=str(tmp_path / "nonexistent.yaml"))
+    assert manager.persona_data == {}
+    assert manager.get_system_prompt_header() == "System: You are a helpful companion."
+
 
 def test_persona_manager_malformed_yaml(tmp_path):
-    yaml_content = """
-identity:
-  name: [unclosed list
-"""
     config_file = tmp_path / "malformed_persona.yaml"
-    config_file.write_text(yaml_content)
+    config_file.write_text("identity:\n  name: [unclosed list\n")
 
     manager = PersonaManager(config_path=str(config_file))
-
     assert manager.persona_data == {}
-    prompt = manager.get_system_prompt_header()
-    assert "System: You are a helpful companion." in prompt
+    assert manager.get_system_prompt_header() == "System: You are a helpful companion."
+
+
+def test_persona_manager_non_dict_yaml(tmp_path):
+    config_file = tmp_path / "list_persona.yaml"
+    config_file.write_text("- item one\n- item two\n")
+
+    manager = PersonaManager(config_path=str(config_file))
+    assert manager.persona_data == {}
+    assert manager.get_system_prompt_header() == "System: You are a helpful companion."

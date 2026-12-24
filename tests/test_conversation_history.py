@@ -1,60 +1,66 @@
-import os
 import sqlite3
-import pytest
-from app.conversation_history import ConversationHistory
 
-TEST_DB = "test_history.sqlite"
+import pytest
+
+from app.conversation_history import ConversationHistory
 
 
 @pytest.fixture
-def hist():
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
-    conn = sqlite3.connect(TEST_DB)
-    cursor = conn.cursor()
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS conversation_turns (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        role TEXT NOT NULL,
-        content TEXT NOT NULL,
-        created_at DATETIME NOT NULL
-    );
+def db_path(tmp_path):
+    path = str(tmp_path / "test_history.sqlite")
+    conn = sqlite3.connect(path)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS conversation_turns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at DATETIME NOT NULL
+        );
     """)
     conn.commit()
     conn.close()
-
-    yield ConversationHistory(db_path=TEST_DB, max_turns=5)
-
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
+    return path
 
 
-def test_add_and_retrieve_turns(hist):
+def test_add_retrieve_and_copy_isolation(db_path):
+    hist = ConversationHistory(db_path=db_path, max_turns=5)
     hist.add_turn("user", "Hello")
     hist.add_turn("assistant", "Hi there!")
+
     turns = hist.get_recent_turns()
-    assert len(turns) == 2
-    assert turns[0]["role"] == "user"
-    assert turns[1]["content"] == "Hi there!"
+    assert turns == [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi there!"},
+    ]
+    # Mutating the returned list must not affect internal history
+    turns.clear()
+    assert len(hist.get_recent_turns()) == 2
 
 
-def test_persistence_across_instances(hist):
+def test_persistence_across_instances(db_path):
+    hist = ConversationHistory(db_path=db_path, max_turns=5)
     hist.add_turn("user", "Remember this")
     hist.add_turn("assistant", "I will!")
 
-    # Create a new instance pointing at the same DB — simulates a restart
-    hist2 = ConversationHistory(db_path=TEST_DB, max_turns=5)
-    turns = hist2.get_recent_turns()
-    assert len(turns) == 2
-    assert turns[0]["content"] == "Remember this"
+    restarted = ConversationHistory(db_path=db_path, max_turns=5)
+    assert restarted.get_recent_turns() == [
+        {"role": "user", "content": "Remember this"},
+        {"role": "assistant", "content": "I will!"},
+    ]
 
 
-def test_max_turns_trimming(hist):
+def test_max_turns_trimming(db_path):
+    hist = ConversationHistory(db_path=db_path, max_turns=5)
     for i in range(10):
         hist.add_turn("user", f"Message {i}")
 
     turns = hist.get_recent_turns()
-    assert len(turns) == 5
-    # Should have the 5 most recent
-    assert turns[0]["content"] == "Message 5"
-    assert turns[4]["content"] == "Message 9"
+    assert [t["content"] for t in turns] == [f"Message {i}" for i in range(5, 10)]
+
+
+def test_missing_table_starts_empty(tmp_path):
+    empty_db = str(tmp_path / "empty.sqlite")
+    sqlite3.connect(empty_db).close()
+
+    hist = ConversationHistory(db_path=empty_db, max_turns=5)
+    assert hist.get_recent_turns() == []

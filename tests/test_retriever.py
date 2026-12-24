@@ -1,20 +1,21 @@
-import os
+import datetime
+import sqlite3
+
 import pytest
+
 from app.memory_store import MemoryStore
 from app.retriever import MemoryRetriever
 from app.schema import ExtractedMemory
 from tests.utils.db import create_test_db
 
-TEST_DB = "test_retriever.sqlite"
-
 
 @pytest.fixture
-def setup():
-    create_test_db(TEST_DB)
-    store = MemoryStore(db_path=TEST_DB)
-    retriever = MemoryRetriever(db_path=TEST_DB)
+def setup(tmp_path):
+    db_path = str(tmp_path / "test_retriever.sqlite")
+    create_test_db(db_path)
+    store = MemoryStore(db_path=db_path)
+    retriever = MemoryRetriever(db_path=db_path)
 
-    # Seed some memories
     store.insert_memory(
         ExtractedMemory(
             subject="user", predicate="employer", value="Acme Corp",
@@ -36,47 +37,24 @@ def setup():
         ),
         source_text="My sister Neha is visiting",
     )
-
-    yield store, retriever
-
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
+    return store, retriever, db_path
 
 
-def test_retrieves_relevant_memory(setup):
-    _, retriever = setup
-    results = retriever.retrieve_relevant_memories("Where does the user work at Acme?")
-    values = [r["value"] for r in results]
-    assert "Acme Corp" in values
-
-
-def test_does_not_retrieve_irrelevant(setup):
-    _, retriever = setup
-    # "sister" and "Neha" should match the relationship memory,
-    # but the color preference should NOT appear since it has no keyword overlap
-    # and low importance (0.4 < 0.8 threshold)
+def test_retrieves_relevant_and_excludes_irrelevant(setup):
+    _, retriever, _ = setup
     results = retriever.retrieve_relevant_memories("How is sister Neha doing?")
     values = [r["value"] for r in results]
     assert "Neha" in values
     assert "blue" not in values
 
 
-def test_retrieves_entity_by_name(setup):
-    _, retriever = setup
-    results = retriever.retrieve_relevant_memories("How is Neha doing?")
-    values = [r["value"] for r in results]
-    assert "Neha" in values
-
-
 def test_respects_top_k(setup):
-    _, retriever = setup
-    results = retriever.retrieve_relevant_memories("Tell me everything", top_k=1)
-    assert len(results) <= 1
+    _, retriever, _ = setup
+    assert len(retriever.retrieve_relevant_memories("Acme sister Neha color", top_k=1)) == 1
 
 
 def test_superseded_memories_not_retrieved(setup):
-    store, retriever = setup
-    # Supersede the employer
+    store, retriever, _ = setup
     store.insert_memory(
         ExtractedMemory(
             subject="user", predicate="employer", value="Globex",
@@ -84,7 +62,67 @@ def test_superseded_memories_not_retrieved(setup):
         ),
         source_text="I now work at Globex",
     )
-    results = retriever.retrieve_relevant_memories("Where does the user work now?")
-    values = [r["value"] for r in results]
+    values = [r["value"] for r in retriever.retrieve_relevant_memories("Where does the user work now?")]
     assert "Globex" in values
     assert "Acme Corp" not in values
+
+
+def test_retrieves_memory_ignoring_query_punctuation(setup):
+    _, retriever, _ = setup
+    values = [r["value"] for r in retriever.retrieve_relevant_memories("Do I still work at Acme? And how is Neha!")]
+    assert "Acme Corp" in values
+    assert "Neha" in values
+
+
+def test_null_source_text_does_not_match_none_keyword(setup):
+    store, retriever, _ = setup
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="pet", value="cat",
+            memory_type="preference", importance=0.4, confidence=1.0,
+        ),
+        source_text=None,
+    )
+    values = [r["value"] for r in retriever.retrieve_relevant_memories("none")]
+    assert "cat" not in values
+
+
+def test_high_importance_recalled_without_keywords(setup):
+    store, retriever, _ = setup
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="name", value="Tanmay",
+            memory_type="identity", importance=0.95, confidence=1.0,
+        ),
+        source_text="My name is Tanmay",
+    )
+    # Short words <= 3 chars leave keyword set empty; high-importance facts must still surface
+    values = [r["value"] for r in retriever.retrieve_relevant_memories("hi yo")]
+    assert "Tanmay" in values
+
+
+def test_recency_penalty_prefers_newer_matching_memory(setup):
+    store, retriever, db_path = setup
+    old_id, _ = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="music_old", value="jazz vinyl",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        source_text="I enjoy jazz vinyl",
+    )
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="music_new", value="jazz piano",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        source_text="I enjoy jazz piano",
+    )
+    # Backdate the first music memory so recency penalty pushes it behind the newer one
+    old_ts = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=20)).isoformat()
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE memories SET last_accessed_at = ? WHERE id = ?", (old_ts, old_id))
+    conn.commit()
+    conn.close()
+
+    results = retriever.retrieve_relevant_memories("jazz music", top_k=2)
+    assert [r["value"] for r in results] == ["jazz piano", "jazz vinyl"]
