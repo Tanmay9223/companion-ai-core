@@ -233,6 +233,7 @@ def test_insert_memories_batch_mixed_statuses(store):
     ("companion", "name", "Alexa", 1.0, "blocked_persona_invariant"),
     ("Syra", "backstory", "Actually a robot", 1.0, "blocked_persona_invariant"),
     ("companion.core", "trait", "corporate", 1.0, "blocked_persona_invariant"),
+    ("user_evil", "name", "Mallory", 1.0, "blocked_persona_invariant"),
     ("user", "employer", "Maybe Google", 0.3, "blocked_low_confidence"),
 ])
 def test_insert_memory_blocks_persona_overwrites_and_low_confidence(

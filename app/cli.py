@@ -47,8 +47,9 @@ def build_system_prompt(persona: PersonaManager, relevant_memories: list[dict]) 
             }
             for m in relevant_memories
         ]
+        serialized_memories = json.dumps(memory_records, ensure_ascii=False).replace("</", "<\\/")
         context_blocks.append(
-            f"<memories_json>\n{json.dumps(memory_records, ensure_ascii=False)}\n</memories_json>"
+            f"<memories_json>\n{serialized_memories}\n</memories_json>"
         )
     return "\n".join(context_blocks)
 

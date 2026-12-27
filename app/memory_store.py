@@ -16,6 +16,8 @@ class MemoryStore:
         self.min_confidence = min_confidence
         
     def _insert_memory_record(self, cursor, memory_id: str, memory: ExtractedMemory, source_text: str, now: str, supersedes_id: str = None):
+        subj_lower = memory.subject.strip().lower()
+        namespace = "user" if (subj_lower == "user" or subj_lower.startswith("user.")) else "companion"
         cursor.execute("""
             INSERT INTO memories (
                 id, namespace, subject, predicate, value, memory_type,
@@ -23,7 +25,7 @@ class MemoryStore:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             memory_id,
-            "user" if memory.subject.startswith("user") else "companion",
+            namespace,
             memory.subject, memory.predicate, memory.value, memory.memory_type,
             source_text, memory.importance, now, now, now, "active", supersedes_id
         ))
@@ -34,7 +36,7 @@ class MemoryStore:
             return "blocked_low_confidence"
         subj_lower = memory.subject.strip().lower()
         pred_lower = memory.predicate.strip().lower()
-        if not subj_lower.startswith("user") and (
+        if not (subj_lower == "user" or subj_lower.startswith("user.")) and (
             subj_lower in _PROTECTED_COMPANION_SUBJECTS
             or subj_lower.startswith("companion.")
             or subj_lower.startswith("syra.")
@@ -164,6 +166,9 @@ class MemoryStore:
         passed their useful window are retired from active retrieval while
         remaining in the database for historical reference.
         """
+        if max_age_days < 0:
+            raise ValueError("max_age_days must be non-negative.")
+
         now = datetime.datetime.now(datetime.UTC)
         cutoff = (now - datetime.timedelta(days=max_age_days)).isoformat()
 

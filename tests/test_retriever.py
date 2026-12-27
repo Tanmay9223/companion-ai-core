@@ -126,3 +126,23 @@ def test_recency_penalty_prefers_newer_matching_memory(setup):
 
     results = retriever.retrieve_relevant_memories("jazz music", top_k=2)
     assert [r["value"] for r in results] == ["jazz piano", "jazz vinyl"]
+
+
+def test_underscore_in_query_is_matched_literally_not_as_wildcard(setup):
+    store, retriever, _ = setup
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="code", value="abcXdef",
+            memory_type="preference", importance=0.4, confidence=1.0,
+        ),
+        source_text="My code is abcXdef",
+    )
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="code_exact", value="abc_def",
+            memory_type="preference", importance=0.4, confidence=1.0,
+        ),
+        source_text="My exact code is abc_def",
+    )
+    results = retriever.retrieve_relevant_memories("abc_def")
+    assert [r["value"] for r in results] == ["abc_def"]

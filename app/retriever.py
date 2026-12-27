@@ -23,8 +23,13 @@ class MemoryRetriever:
         if keywords:
             keyword_conditions = []
             for kw in keywords:
-                like_pattern = f"%{kw}%"
-                keyword_conditions.append("(subject LIKE ? OR predicate LIKE ? OR value LIKE ? OR IFNULL(source_text, '') LIKE ? OR memory_type LIKE ?)")
+                escaped = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                like_pattern = f"%{escaped}%"
+                keyword_conditions.append(
+                    "(subject LIKE ? ESCAPE '\\' OR predicate LIKE ? ESCAPE '\\' "
+                    "OR value LIKE ? ESCAPE '\\' OR IFNULL(source_text, '') LIKE ? ESCAPE '\\' "
+                    "OR memory_type LIKE ? ESCAPE '\\')"
+                )
                 params.extend([like_pattern] * 5)
 
             combined_keyword_conds = " OR ".join(keyword_conditions)

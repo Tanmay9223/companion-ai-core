@@ -69,3 +69,11 @@ def test_decay_does_not_expire_identity_facts(db_path, store):
 
     assert store.decay_stale_memories(max_age_days=30) == 0
     assert [m["value"] for m in store.get_all_active_memories()] == ["Tanmay"]
+
+
+def test_decay_rejects_negative_and_handles_zero_days(db_path, store):
+    with pytest.raises(ValueError, match="non-negative"):
+        store.decay_stale_memories(max_age_days=-1)
+
+    _insert_old_memory(db_path, "user", "call", "Call bank", "plan", 1)
+    assert store.decay_stale_memories(max_age_days=0) == 1

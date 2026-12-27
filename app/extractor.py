@@ -92,9 +92,10 @@ class MemoryExtractor:
             print("[Mock Extractor] No API key found. Skipping extraction.")
             return ExtractionResult(is_memory_worthy=False, memories=[])
 
+        safe_message = user_message.replace("</user_message>", "&lt;/user_message&gt;")
         user_payload = (
             "Extract durable facts from the following message:\n"
-            f"<user_message>\n{user_message}\n</user_message>"
+            f"<user_message>\n{safe_message}\n</user_message>"
         )
 
         if self.provider == "gemini":
@@ -113,7 +114,8 @@ class MemoryExtractor:
                 ],
                 response_format=ExtractionResult,
             )
-            return response.choices[0].message.parsed
+            parsed = response.choices[0].message.parsed
+            return parsed if parsed is not None else ExtractionResult(is_memory_worthy=False, memories=[])
         except Exception as e:
             print(f"[Extractor Error] {e}")
             return ExtractionResult(is_memory_worthy=False, memories=[])
