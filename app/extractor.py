@@ -22,6 +22,7 @@ RULES:
   - "my boyfriend Jake" → subject: "user.boyfriend.Jake"
 - Use consistent, simple predicate names:
   - employer, job_title, relationship_status, name, age, city, hobby, preference, plan, goal, opinion
+  - For a like or dislike of one specific thing, use preference_<topic> (e.g., preference_pizza) so updates like "I hate pizza now" supersede earlier preferences on that topic.
 - For contradictions/updates (e.g., "I quit my job", "we broke up"), still extract the NEW state as a fact.
 
 FEW-SHOT EXAMPLES:

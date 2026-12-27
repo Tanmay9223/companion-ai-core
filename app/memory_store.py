@@ -8,6 +8,7 @@ _PROTECTED_COMPANION_SUBJECTS = frozenset({"companion", "syra"})
 _PROTECTED_COMPANION_PREDICATES = frozenset({
     "name", "backstory", "physical_body", "identity", "traits", "invariants", "personality",
 })
+MULTI_VALUED = frozenset({"hobby", "preference", "plan", "goal", "opinion", "interest", "event"})
 
 
 class MemoryStore:
@@ -60,16 +61,29 @@ class MemoryStore:
         existing = cursor.fetchall()
         
         if existing:
-            old_mem = existing[0]
-            if old_mem['value'].strip().lower() == memory.value.strip().lower():
-                # Duplicate
-                cursor.execute("UPDATE memories SET last_accessed_at = ? WHERE id = ?", (now, old_mem['id']))
-                return old_mem['id'], "duplicate"
-            else:
-                # Contradiction / Supersede
-                cursor.execute("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", (now, old_mem['id']))
-                self._insert_memory_record(cursor, memory_id, memory, source_text, now, supersedes_id=old_mem['id'])
-                return memory_id, "superseded"
+            new_val = memory.value.strip().lower()
+            for old_mem in existing:
+                if old_mem["value"].strip().lower() == new_val:
+                    cursor.execute(
+                        "UPDATE memories SET last_accessed_at = ? WHERE id = ?",
+                        (now, old_mem["id"]),
+                    )
+                    return old_mem["id"], "duplicate"
+
+            if memory.predicate.strip().lower() in MULTI_VALUED:
+                self._insert_memory_record(cursor, memory_id, memory, source_text, now)
+                return memory_id, "new"
+
+            # Single-valued contradiction: supersede all active matches
+            for old_mem in existing:
+                cursor.execute(
+                    "UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?",
+                    (now, old_mem["id"]),
+                )
+            self._insert_memory_record(
+                cursor, memory_id, memory, source_text, now, supersedes_id=existing[0]["id"]
+            )
+            return memory_id, "superseded"
         else:
             # New memory
             self._insert_memory_record(cursor, memory_id, memory, source_text, now)

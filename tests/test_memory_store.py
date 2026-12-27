@@ -275,3 +275,88 @@ def test_extracted_memory_schema_rejects_blank_and_invalid_type():
             importance=0.5,
             confidence=0.9,
         )
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    ["hobby", "preference", "plan", "goal", "opinion", "interest", "event"],
+)
+def test_multi_valued_predicates_keep_distinct_values_and_dedup_exact(store, predicate):
+    _, st1 = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate=predicate, value="rock climbing",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "first",
+    )
+    _, st2 = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate=predicate, value="chess",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "second",
+    )
+    _, st3 = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate=predicate, value="  rock climbing ",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "repeat first",
+    )
+
+    assert (st1, st2, st3) == ("new", "new", "duplicate")
+    active_vals = {m["value"] for m in store.get_all_active_memories(subject="user", predicate=predicate)}
+    assert active_vals == {"rock climbing", "chess"}
+
+
+def test_single_valued_predicates_still_supersede_all_active_rows(db_path, store):
+    import sqlite3
+
+    # Also seed two active rows for the same single-valued predicate to verify all get superseded
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="favorite_color", value="blue",
+            memory_type="preference", importance=0.5, confidence=1.0,
+        ),
+        "blue",
+    )
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """INSERT INTO memories (
+               id, namespace, subject, predicate, value, memory_type,
+               source_text, importance, created_at, updated_at, last_accessed_at, status
+           ) VALUES ('dup-legacy', 'user', 'user', 'favorite_color', 'green', 'preference',
+                     'green', 0.5, '2026-01-01', '2026-01-01', '2026-01-01', 'active')"""
+    )
+    conn.commit()
+    conn.close()
+
+    _, status = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="favorite_color", value="purple",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "purple now",
+    )
+    assert status == "superseded"
+    active = store.get_all_active_memories(subject="user", predicate="favorite_color")
+    assert [m["value"] for m in active] == ["purple"]
+
+    # Topic-specific preference_<topic> supersedes cleanly
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="preference_pizza", value="love it",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "I love pizza",
+    )
+    _, pizza_st = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="preference_pizza", value="hate it",
+            memory_type="preference", importance=0.6, confidence=1.0,
+        ),
+        "I hate pizza now",
+    )
+    assert pizza_st == "superseded"
+    pizza_active = store.get_all_active_memories(subject="user", predicate="preference_pizza")
+    assert [m["value"] for m in pizza_active] == ["hate it"]

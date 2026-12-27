@@ -149,3 +149,10 @@ def test_extractor_gemini_error_returns_empty(clean_env, monkeypatch):
         result = extractor.extract_memories("My sister Neha is here")
 
     assert result == ExtractionResult(is_memory_worthy=False, memories=[])
+
+
+def test_extraction_prompt_guides_topic_specific_preference_predicate():
+    from app.extractor import _EXTRACTION_SYSTEM_PROMPT
+
+    assert "preference_<topic>" in _EXTRACTION_SYSTEM_PROMPT
+    assert "preference_pizza" in _EXTRACTION_SYSTEM_PROMPT
