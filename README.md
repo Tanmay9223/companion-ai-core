@@ -1,108 +1,63 @@
-# Companion-AI Core Loop: Memory & Evaluation
+# Companion-AI Core Loop: Memory, Guardrails & Evaluation
 
-A working prototype of a companion-style conversational AI with persistent memory, contradiction handling, and consistent persona.
+A conversational AI companion (`Syra`) with persistent structured SQLite memory, deterministic contradiction supersession, canonical persona protection, runtime prompt/write guardrails, and an automated test & evaluation suite.
 
 ## How to Run
 
-**Prerequisite:** [Install Docker](https://docs.docker.com/get-docker/) on your machine.
+### Option A — Local Python (no API key needed for tests & evals)
 
 ```bash
-# 1. Clone
-git clone https://github.com/Tanmay9223/companion-ai-core.git
-cd companion-ai-core
+pip install -r requirements.txt
 
-# 2. Add your API key (supports OpenAI or Google Gemini)
+# Run all 60 unit & integration tests (offline, isolated tmp_path SQLite DBs)
+python -m pytest tests/ -v
+
+# Run the evaluation harness (7 scenarios, 72 assertions)
+python -m eval.run_evals
+
+# Optional: interactive CLI chat (copy .env.example → .env and add GOOGLE_API_KEY or OPENAI_API_KEY)
 cp .env.example .env
-# Edit .env → set LLM_PROVIDER and add your key:
-#   For Gemini (free): LLM_PROVIDER=gemini + GOOGLE_API_KEY from https://aistudio.google.com/
-#   For OpenAI:        LLM_PROVIDER=openai + OPENAI_API_KEY
-
-# 3. Start the companion
-./run.sh
-
-# 4. Run tests (no API key needed)
-./run_tests.sh
-
-# 5. Run evaluation harness (no API key needed)
-./run_evals.sh
+python -m app
 ```
 
-## Debugging & Hallucination Inspection
+### Option B — Docker
 
-If you want to see exactly how the AI is reasoning, extracting, and recalling facts (or check if it's hallucinating), there are two tools built in:
+```bash
+./run.sh        # Start interactive companion CLI
+./run_tests.sh  # Build image & run pytest tests/ -v
+./run_evals.sh  # Build image & run eval.run_evals
+```
 
-1. **`companion.log` File**: All background operations (database retrievals, the exact System Prompt constructed, the LLM's raw response, and the structured extraction JSON) are automatically logged to `companion.log` in real-time as you chat.
-2. **`/debug` Command**: While chatting in the terminal, type `/debug` to toggle live debugging. This prints the exact injected context and memory extractions directly into your console for every turn.
+## Runtime Guardrails
 
+- **Schema Validation (`app/schema.py`):** Enforces non-blank bounded strings for `subject`, `predicate`, and `value`, and restricts `memory_type` to allowed categories (`identity`, `relationship`, `employment`, `preference`, `plan`, `goal`, `event`, `interest`).
+- **Persona & Confidence Write-Gates (`app/memory_store.py`):** Rejects candidate writes targeting protected `companion`/`syra` invariants (`blocked_persona_invariant`) and drops low-confidence extractions below `0.5` (`blocked_low_confidence`).
+- **Prompt-Injection Boundaries (`app/extractor.py`, `app/cli.py`):** Separates extraction instructions (`system`/`system_instruction`) from untrusted `<user_message>` payloads and wraps retrieved memories inside read-only `<memories_json>` blocks.
+- **Post-Generation Persona Check (`app/llm_adapter.py`):** Detects generic AI boilerplate (`"As an AI language model..."`), runs one constrained retry, and falls back cleanly in character if drift persists.
+
+## Debugging & Inspection
+
+1. **`companion.log`:** Logs retrieved memories, constructed system prompts, LLM responses, and extracted facts.
+2. **`/debug` Command:** Toggles live console printing of retrieved context and memory statuses (`new`, `duplicate`, `superseded`, `blocked_*`).
+3. **`/memories` & `/history` Commands:** Inspect active vs. historical/superseded/expired SQLite rows (`python -m app.inspect_memory` inspects offline).
 
 ## Architecture Decisions
 
-```
-User Input → Retrieve Relevant Memories → Build Prompt (Persona + Memories + History) → LLM → Response
-                                                                                        ↓
-                                                                          Extract Facts → Resolve Contradictions → SQLite
+```text
+User Input → Retrieve Active Memories → Build Prompt (Persona + <memories_json> + History) → LLM → Persona Guard → Response
+                                                                                                         ↓
+                                                                  Extract (<user_message>) → Write-Gates & Supersession → SQLite
 ```
 
 | Decision | Why |
 |---|---|
-| **SQLite** over Postgres/Vector DB | Zero infrastructure, transactional, inspectable. Perfect for structured contradiction handling in a prototype. |
-| **Structured facts** `(subject, predicate, value)` over embeddings | Enables deterministic contradiction detection — if `(user, employer)` already exists, a new value supersedes it automatically. |
-| **Persona from immutable YAML** | Prevents identity drift. Canonical traits can't be overwritten by conversation — they're loaded fresh every turn from `config/persona.yaml`. |
-| **Keyword + importance retrieval** over vector search | Achievable within the time constraint. Exact entity matching + importance weighting + recency decay. |
-| **LLM-powered structured extraction** (Pydantic) | Guarantees output schema. The LLM returns typed `(subject, predicate, value, importance, confidence)` — not free-text. |
+| **SQLite** over Postgres/Vector DB | Zero infrastructure, transactional, inspectable; structured rows enable deterministic contradiction handling. |
+| **Structured facts** `(subject, predicate, value)` | Exact matching (`strip().lower()` for duplicates; same `(subject, predicate)` + new value → `superseded`). |
+| **Persona from immutable YAML** | Loaded fresh from `config/persona.yaml` (safe `{}` fallback on non-dict/invalid YAML) plus `MemoryStore` write-gates. |
+| **Tokenized keyword + importance + recency retrieval** | Regex word-boundary tokenization ignores query punctuation, skips `NULL` text, and balances importance vs. age. |
+| **Pydantic-validated extraction** | Enforces typed `(subject, predicate, value, memory_type, importance, confidence)` before persistence. |
 
-## What Was Tried and Abandoned
+## Verification, CI & Known Limitations
 
-- **Vector embeddings for retrieval** — Considered `sentence-transformers` for cosine similarity. Dropped because structured `(subject, predicate)` matching was more critical for contradiction detection, and keyword scoring was sufficient for the demo scenarios.
-- **LLM-in-the-loop contradiction resolution** — Considered passing old + new memory to the LLM to classify the relationship. Dropped because it added latency and non-determinism to every write. Exact `(subject, predicate)` matching is faster and testable.
-- **Graph-based entity resolution** — Explored modeling entities as a graph. Dropped — dot-notation (`user.sister.Neha`) captures hierarchy in a simpler flat schema.
-- **Streaming responses** — Tried `stream=True` for better perceived latency. Dropped to keep the core loop simple and debuggable.
-
-## Known Limitations
-
-1. **Entity normalization** depends on LLM consistency — mitigated with few-shot examples in the extraction prompt, but `"my mom"` vs `"my mother"` may still produce different subjects.
-2. **Keyword retrieval** may miss semantically similar but lexically different queries (e.g., `"automobile"` vs `"car"`).
-3. **Persona consistency** is strongly prompted but not mathematically guaranteed — the LLM could still slip under adversarial pressure.
-4. **Decay is time-based only** — no semantic decay for emotional states (e.g., `"user is stressed about finals"` persists indefinitely if type ≠ plan/event).
-5. **No embedding-based reranking** — a cross-encoder reranker on the top retrieval candidates would improve recall.
-
-See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) for the full list (10 items).
-
-## Evaluation Harness
-
-```bash
-./run_evals.sh
-```
-
-**Results: 72/72 assertions passed, 7/7 scenarios passed (100% pass rate)**
-
-| # | Scenario | What It Tests |
-|---|---|---|
-| 1 | Basic Fact Insertion & Recall | Store a fact, verify retrieval |
-| 2 | Contradiction Supersession | Old fact → superseded, new fact → active |
-| 3 | Duplicate Detection | Same fact twice → no duplicate created |
-| 4 | Long-Range Recall (40+ turns) | Insert 40 filler facts, still retrieve original |
-| 5 | Sequential Contradictions | 3 job changes → only latest is active |
-| 6 | Memory Decay | Old plans expire, identity facts don't |
-| 7 | Persona Consistency | Canonical traits present in system prompt |
-
-**Dimension scores:**
-
-| Dimension | Score |
-|---|---|
-| Memory Recall Accuracy | 100% |
-| Contradiction Handling | 100% |
-| Duplicate Prevention | 100% |
-| Decay Accuracy | 100% |
-| Persona Consistency | 100% |
-
-**Failure classes defined:**
-`memory_miss` · `memory_hallucination` · `contradiction_leak` · `duplicate_stored` · `decay_failure` · `persona_drift` · `supersession_failure`
-
-**0 failure classes triggered** in this run.
-
-**Weaknesses:**
-1. Retrieval is keyword-based — semantically similar but lexically different queries will miss
-2. Entity normalization depends on LLM consistency
-3. Persona consistency is prompted, not guaranteed
-4. Decay is time-based only — no semantic decay for emotional states
+- **CI (`.github/workflows/ci.yml`):** Runs `python -m pytest tests/ -v` (**60 tests**) and `python -m eval.run_evals` (**7/7 scenarios, 72/72 assertions**) on every push and pull request to `main`.
+- **Known Limitations:** Retrieval remains lexical/keyword-based (`"automobile"` vs `"car"`), entity normalization relies on LLM extraction consistency, and decay is time-based (`plan` and `event` rows older than `max_age_days`). See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) for details and [AGENTS.md](AGENTS.md) for contributor invariants.

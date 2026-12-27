@@ -9,7 +9,7 @@ This document describes the core architecture of the Companion-AI system, detail
 3. **Persona Manager**: Loads and enforces the canonical, immutable persona configuration.
 4. **Memory Retrieval Layer**: Fetches relevant active memories for a given user query using a hybrid ranking approach.
 5. **Prompt / Context Builder**: Assembles the LLM prompt using the user's message, retrieved memories, canonical persona, and recent conversational context.
-6. **LLM Provider Adapter**: An abstraction layer for the chosen LLM API (e.g., OpenAI, Anthropic), allowing for easy swapping of models.
+6. **LLM Provider Adapter**: An abstraction layer for the chosen LLM API (OpenAI or Google Gemini), allowing for easy swapping of models.
 7. **Memory Extraction Layer**: Analyzes the user's input (and potentially the LLM's response) to identify candidate facts worth storing.
 8. **Contradiction Resolver**: Compares candidate facts against the existing active memory to determine if a fact is new, duplicate, or contradictory.
 9. **Memory Store**: The SQLite database serving as the durable source of truth for all memory items.
@@ -20,14 +20,14 @@ This document describes the core architecture of the Companion-AI system, detail
 The lifecycle of a single user message follows these steps:
 
 1. **Receive User Message**: The CLI captures the input string.
-2. **Load Session State**: Retrieve the immediate recent conversation history (e.g., last 5 turns).
+2. **Load Session State**: Retrieve the immediate recent conversation history (default last 10 turns).
 3. **Identify Retrieval Query**: Use the user's message (and optionally recent context) to formulate a search query.
 4. **Retrieve Relevant Active Memories**: The Retrieval Layer queries the SQLite store for top-K relevant, active facts.
-5. **Retrieve Relevant Persona Information**: The Persona Manager provides the canonical identity traits and rules.
-6. **Build Constrained Model Context**: The Context Builder formats the system prompt with persona instructions, retrieved facts, and the conversation history.
-7. **Generate Companion Response**: The LLM Provider Adapter calls the model and streams/returns the response.
-8. **Extract Candidate Memories**: In parallel or sequentially, the Extraction Layer evaluates the user's original message to extract structured `Candidate Memories`.
-9. **Compare and Resolve (Contradictions)**: The Contradiction Resolver checks the new candidate memories against existing memories (by subject/predicate). It marks outdated memories as superseded and links the new memory.
+5. **Retrieve Relevant Persona Information**: The Persona Manager loads the canonical `config/persona.yaml` (falling back safely to `{}` on invalid/non-dict YAML).
+6. **Build Constrained Model Context**: `build_system_prompt()` in `app/cli.py` formats the persona header plus retrieved memories serialized inside a read-only `<memories_json>...</memories_json>` boundary, paired with recent `ConversationHistory` turns.
+7. **Generate & Guard Companion Response**: `LLMAdapter` calls the model and runs a post-generation persona-drift check (retrying once with a stricter reminder and falling back in-character if generic AI boilerplate persists).
+8. **Extract Candidate Memories**: `MemoryExtractor` sends instructions in the `system` / `system_instruction` role and wraps untrusted user text in `<user_message>...</user_message>`, validating output via Pydantic `ExtractedMemory` constraints.
+9. **Enforce Write-Gates & Resolve Contradictions**: `MemoryStore` blocks writes targeting protected `companion`/`syra` invariants (`blocked_persona_invariant`) or below `min_confidence` (`0.5`), detects case/whitespace-normalized duplicates, and marks contradicted `(subject, predicate)` facts `superseded` via `supersedes_id`.
 10. **Persist Memory Changes**: The Memory Store commits the new/updated records to SQLite.
 11. **Persist Minimal Session Metadata**: The conversation turn is saved to the session history.
 12. **Return Response**: The generated response is displayed to the user.
@@ -76,14 +76,13 @@ For the MVP, we use a lightweight hybrid ranking strategy that does not require 
 **Ranking Formula (Conceptual):**
 ```text
 retrieval_score = 
-  keyword_overlap(query, value/subject) * 1.5
-  + importance_weight * 0.5
-  + recency_weight (based on last_accessed_at)
-  - stale_penalty (if memory is old and type is 'plan')
+  keyword_overlap(query, subject/predicate/value/source_text/memory_type) * 1.5
+  + importance
+  - min(days_old * 0.05, 0.5)
 ```
 
 **MVP Strategy:** 
-Extract keywords from the current turn, perform an SQLite `LIKE` or FTS (Full Text Search) query across active memories, and sort by a combination of relevance and `importance`.
+Extract alphanumeric keywords (`len > 3`) from the current turn, perform an escaped SQLite `LIKE` query across active memories (plus high-importance facts `> 0.8`), and rank by keyword overlap, `importance`, and `last_accessed_at` recency.
 
 **Optional Improvement:** 
 Compute lightweight local embeddings (e.g., via `sentence-transformers`) for the `value` field, store them as JSON or bytes in SQLite, and do local cosine similarity for the top N keyword matches.
@@ -106,4 +105,4 @@ Canonical persona traits are stored separately from conversational memory in a v
 
 This file contains immutable traits (identity, voice, core values, boundaries). The Persona Manager loads this file on startup and injects it into the system prompt. 
 
-Because it is loaded from disk and treated as the highest-priority instruction, the agent will not rewrite its canonical identity based on hallucinated statements during a long conversation. If we allow "adaptive" companion memories (e.g., the companion forming a specific opinion about the user), these are stored in the SQLite `memories` table under the `companion` namespace, clearly separated from the canonical YAML configuration.
+Because `config/persona.yaml` is loaded from disk and treated as the highest-priority instruction—and `MemoryStore` explicitly blocks candidate writes targeting protected `companion`/`syra` subjects or invariant predicates (`name`, `backstory`, `physical_body`, `identity`, `traits`, `invariants`, `personality`)—the agent cannot rewrite its canonical identity during conversation. `LLMAdapter` adds a post-generation check to retry or fall back if generic AI boilerplate appears.

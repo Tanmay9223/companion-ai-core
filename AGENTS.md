@@ -1,50 +1,73 @@
-# Agent Instructions
+# AGENTS.md — Companion-AI Development Guide
 
-This document provides guidelines for future AI coding agents working within this repository. 
+Guidelines for contributors and AI coding agents working in `companion-ai-core`.
 
 ## Project Goal
-Build a prototype of a companion-style conversational AI with a robust, persistent memory architecture and consistent persona handling. The primary objective is to maximize the quality of the core memory subsystem within a constrained ~18-hour build window.
 
-## Priority Order
-1. Persistence (surviving process restarts)
-2. Memory extraction (structured storage)
-3. Retrieval (fetching relevant facts)
-4. Contradiction resolution (superseding old facts)
-5. Persona consistency (anchoring character)
-6. Testing (deterministic validation)
-7. Evaluation (synthetic scripts)
-8. Submission polish
+Build a companion-style conversational AI (`Syra`) with a durable, inspectable SQLite memory subsystem, deterministic contradiction supersession, runtime safety/persona guardrails, and reproducible evaluation.
 
-## Architectural Invariants
-- **SQLite is the source of truth**: Do not introduce external databases (Postgres, Pinecone) without explicit justification and user approval.
-- **Structured Memory**: Memories are stored as structured rows (`subject`, `predicate`, `value`, `status`), not just raw text dumps.
-- **Historical Retention**: Old memories are marked as `superseded`, never permanently deleted.
-- **Canonical Persona**: Persona config (`config/persona.yaml`) is immutable and loaded separately from user memory.
+## Repository Map
 
-## Source of Truth Files
-- Memory semantics: `MEMORY_DESIGN.md`
-- System lifecycle: `ARCHITECTURE.md`
-- Persona definition: `config/persona.yaml` and `PERSONA_DESIGN.md`
+| Path | Responsibility |
+|---|---|
+| `app/cli.py` | Interactive CLI loop, slash commands (`/memories`, `/history`, `/debug`, `/help`, `/exit`), `build_system_prompt()` |
+| `app/persona_manager.py` | Loads immutable `config/persona.yaml` (safe non-dict fallback) into the system prompt header |
+| `app/schema.py` | Pydantic `ExtractedMemory` and `ExtractionResult` contracts (length, non-blank, `MemoryType` constraints) |
+| `app/extractor.py` | Structured fact extraction (`OpenAI` / `Gemini`) isolating user input in `<user_message>` |
+| `app/memory_store.py` | SQLite persistence, duplicate/contradiction supersession, decay, write-gates (`blocked_persona_invariant`, `blocked_low_confidence`) |
+| `app/retriever.py` | Regex-tokenized keyword + importance + recency retrieval over `active` memories |
+| `app/conversation_history.py` | Sliding-window turn persistence in SQLite (`conversation_turns`) across restarts |
+| `app/llm_adapter.py` | `OpenAI`/`Gemini` response generation + post-generation persona-break retry/fallback |
+| `app/init_db.py` | Idempotent SQLite schema initialization (`memories`, `conversation_turns`) |
+| `app/inspect_memory.py` | Read-only SQLite inspector CLI (`active`, `superseded`, `expired`, recent turns) |
+| `config/persona.yaml` | Canonical, immutable persona traits, stable opinions, style guidelines, and invariants |
+| `eval/` | Deterministic synthetic scenarios (`scenarios.py`), scoring (`scoring.py`), runner (`run_evals.py`) |
+| `tests/` | Unit/integration test suite (`60` tests) using isolated `tmp_path` SQLite DBs |
 
-## Coding Expectations
-- Prefer small, inspectable modules over framework-heavy abstractions.
-- Preserve provenance (the original `source_text`) for all extracted memories.
-- Keep the interface simple (CLI / Terminal script). 
+## Source-of-Truth Docs
 
-## Testing Requirements
+- System lifecycle & schema: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Memory semantics: [MEMORY_DESIGN.md](MEMORY_DESIGN.md)
+- Persona definition: [config/persona.yaml](config/persona.yaml) and [PERSONA_DESIGN.md](PERSONA_DESIGN.md)
+- Architecture decisions: [DECISIONS.md](DECISIONS.md)
+- Known gaps: [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+
+## Architectural & Guardrail Invariants
+
+1. **SQLite Is the Source of Truth:** Do not introduce external databases (Postgres, Pinecone) without explicit approval.
+2. **Structured Memory & Historical Retention:** Store facts as `(subject, predicate, value, status)`; mark contradicted facts `superseded` with `supersedes_id` instead of deleting them, and preserve `source_text` provenance.
+3. **Canonical Persona & Write-Gate Protection:**
+   - `config/persona.yaml` always outranks conversation history.
+   - `MemoryStore` blocks writes targeting protected `companion`/`syra` invariants (`blocked_persona_invariant`) and drops speculative facts below `min_confidence` (`0.5`, `blocked_low_confidence`).
+4. **Prompt-Injection Boundaries:**
+   - `MemoryExtractor` keeps extraction rules in the `system` / `system_instruction` role and wraps untrusted user text inside `<user_message>...</user_message>`.
+   - `app/cli.py::build_system_prompt()` serializes retrieved memories inside `<memories_json>...</memories_json>` as read-only data, never raw system instructions.
+5. **Post-Generation Persona Guard:** `LLMAdapter.generate_response()` checks replies for generic AI disclaimers, runs one constrained retry, and falls back in-character if drift persists.
+6. **Timezone-Aware Timestamps:** Always use `datetime.now(datetime.UTC)` — never deprecated `datetime.utcnow()`.
+
+## Essential Commands
+
+```bash
+# Run unit + isolated eval tests locally (no API keys required)
+python -m pytest tests/ -v
+
+# Run standalone evaluation harness
+python -m eval.run_evals
+
+# Inspect stored SQLite memories and turns
+python -m app.inspect_memory
+
+# Run via Docker
+./run_tests.sh
+./run_evals.sh
+./run.sh
+```
+
+## Coding & Testing Rules
+
+- Prefer small, inspectable modules over heavy abstractions.
 - Every contradiction-related change requires deterministic unit tests.
-- Every persistence change requires restart testing.
-
-## Strict Scope Restrictions (Rules)
-When working in this repository, you must adhere to the following rules:
-
-1. Do not introduce UI work (Web/Mobile) unless explicitly requested.
-2. Do not replace SQLite with external infrastructure without justification.
-3. Do not treat full conversation history as long-term memory.
-4. Do not store every message as a durable memory; filter for memory-worthiness.
-5. Canonical persona configuration has higher priority than generated persona statements.
-6. Every contradiction-related change requires tests.
-7. Every persistence change requires restart testing.
-8. Prefer small, inspectable modules over framework-heavy abstractions.
-9. Preserve provenance for extracted memories.
-10. Never silently discard superseded facts if historical context could matter.
+- Every persistence change requires restart testing across fresh `MemoryStore` / `ConversationHistory` instances.
+- Always isolate DB tests with `tmp_path` — never leave `.sqlite` files in the repository root.
+- Do not add UI layers or store raw full chat history as long-term memory.
+- Never commit `.env` files, API keys, or local machine paths.

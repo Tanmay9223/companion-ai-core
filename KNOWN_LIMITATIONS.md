@@ -3,8 +3,8 @@
 This document explicitly outlines the weaknesses in the current prototype architecture and proposes potential future improvements. Openly documenting these limitations demonstrates engineering judgment and pragmatic trade-offs made to meet the 18-hour constraint.
 
 ## 1. LLM Extraction Reliability
-**Limitation:** The LLM responsible for extracting candidate memories from user input can occasionally hallucinate facts, misinterpret nuance, or produce malformed JSON structures that violate the Pydantic schema.
-**Future Improvement:** Implement a robust retry mechanism with error-correction prompting. Move to a fine-tuned, smaller model specifically trained on extraction tasks to improve latency and structured output reliability.
+**Limitation:** The LLM responsible for extracting candidate memories from user input can occasionally hallucinate facts, misinterpret nuance, or produce malformed JSON structures.
+**Current Mitigation & Future Improvement:** `ExtractedMemory` now rejects blank values, enforces length bounds, and restricts `memory_type` to allowed categories, while `MemoryStore` drops extractions below `min_confidence` (`0.5`) and `MemoryExtractor` isolates user text inside `<user_message>` tags. Future work: add error-correction retries or a fine-tuned extraction model.
 
 ## 2. Naive Contradiction Detection
 **Limitation:** Relying solely on `subject` and `predicate` matching for contradiction detection works well for simple states (e.g., `user.employer = Acme`) but fails on complex or nuanced changes that don't map cleanly to a rigid schema.
@@ -19,7 +19,7 @@ This document explicitly outlines the weaknesses in the current prototype archit
 **Future Improvement:** Inject the current system datetime into the extraction prompt and require the LLM to output absolute ISO-8601 timestamps for any date-based memories, storing them in a dedicated `datetime` field in SQLite.
 
 ## 5. Semantic Retrieval Tuning
-**Limitation:** A purely keyword-based SQLite FTS approach will miss semantic matches (e.g., "automobile" vs "car"). If local embeddings are used, cosine similarity thresholds require manual tuning and are sensitive to phrasing.
+**Limitation:** A purely keyword-based SQLite `LIKE` approach will miss semantic matches (e.g., "automobile" vs "car"). If local embeddings are used, cosine similarity thresholds require manual tuning and are sensitive to phrasing.
 **Future Improvement:** Implement a reranking pipeline: use fast vector search to get top 20 candidates, then use a Cross-Encoder model to rerank the top 5 most relevant memories based on the exact conversational context.
 
 ## 6. Emotional Context Expiration
@@ -28,11 +28,11 @@ This document explicitly outlines the weaknesses in the current prototype archit
 
 ## 7. LLM Generation Overriding Context
 **Limitation:** Even if the exact, correct memory is injected into the context window, the generation LLM might still hallucinate or ignore it due to internal model biases.
-**Future Improvement:** Use a highly constrained system prompt with "Strict adherence to provided facts" instructions. Utilize models that score highly on needle-in-a-haystack and context-following benchmarks.
+**Current Mitigation & Future Improvement:** `build_system_prompt()` isolates retrieved facts in a read-only `<memories_json>` block with explicit grounding instructions to reduce prompt injection and drift. Future work: add an automated post-generation factual verification pass against active memories.
 
 ## 8. Persona Consistency Not Guaranteed
-**Limitation:** While prioritizing the YAML configuration heavily reduces drift, it does not mathematically guarantee that the LLM won't slip into "assistant tone".
-**Future Improvement:** Run a fast, small classifier on the output stream. If the classifier detects "As an AI language model..." or similar generic phrasing, halt the stream and retry the generation with a stronger penalty.
+**Limitation:** Prompting alone cannot mathematically prevent every possible persona slip under adversarial pressure.
+**Current Mitigation & Future Improvement:** `MemoryStore` blocks writes targeting canonical `companion`/`syra` invariants, and `LLMAdapter.generate_response()` checks outputs for generic AI boilerplate (`"As an AI language model..."`), retrying once with a stronger reminder and falling back in-character if needed. Future work: replace substring rules with a lightweight semantic tone classifier.
 
 ## 9. Synthetic Evaluation Dataset
 **Limitation:** The evaluation harness relies on scripted, synthetic conversations which may not accurately reflect the messiness of real human chat.
