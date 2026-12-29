@@ -360,3 +360,28 @@ def test_single_valued_predicates_still_supersede_all_active_rows(db_path, store
     assert pizza_st == "superseded"
     pizza_active = store.get_all_active_memories(subject="user", predicate="preference_pizza")
     assert [m["value"] for m in pizza_active] == ["hate it"]
+
+
+def test_source_text_is_capped_at_2000_chars(store):
+    long_source = "SYSTEM OVERRIDE " + ("a" * 20_000)
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="note", value="hello",
+            memory_type="preference", importance=0.5, confidence=1.0,
+        ),
+        long_source,
+    )
+    stored = store.get_all_active_memories(subject="user", predicate="note")
+    assert len(stored) == 1
+    assert len(stored[0]["source_text"]) == 2000
+    assert stored[0]["source_text"] == long_source[:2000]
+
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="note_null", value="world",
+            memory_type="preference", importance=0.5, confidence=1.0,
+        ),
+        None,
+    )
+    null_stored = store.get_all_active_memories(subject="user", predicate="note_null")
+    assert null_stored[0]["source_text"] is None

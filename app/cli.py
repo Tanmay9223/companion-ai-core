@@ -43,7 +43,6 @@ def build_system_prompt(persona: PersonaManager, relevant_memories: list[dict]) 
                 "subject": m.get("subject"),
                 "predicate": m.get("predicate"),
                 "value": m.get("value"),
-                "source_text": m.get("source_text") or "",
             }
             for m in relevant_memories
         ]

@@ -9,6 +9,7 @@ _PROTECTED_COMPANION_PREDICATES = frozenset({
     "name", "backstory", "physical_body", "identity", "traits", "invariants", "personality",
 })
 MULTI_VALUED = frozenset({"hobby", "preference", "plan", "goal", "opinion", "interest", "event"})
+MAX_SOURCE_TEXT_LENGTH = 2000
 
 
 class MemoryStore:
@@ -19,6 +20,11 @@ class MemoryStore:
     def _insert_memory_record(self, cursor, memory_id: str, memory: ExtractedMemory, source_text: str, now: str, supersedes_id: str = None):
         subj_lower = memory.subject.strip().lower()
         namespace = "user" if (subj_lower == "user" or subj_lower.startswith("user.")) else "companion"
+        bounded_source_text = (
+            source_text[:MAX_SOURCE_TEXT_LENGTH]
+            if source_text is not None
+            else None
+        )
         cursor.execute("""
             INSERT INTO memories (
                 id, namespace, subject, predicate, value, memory_type,
@@ -28,7 +34,7 @@ class MemoryStore:
             memory_id,
             namespace,
             memory.subject, memory.predicate, memory.value, memory.memory_type,
-            source_text, memory.importance, now, now, now, "active", supersedes_id
+            bounded_source_text, memory.importance, now, now, now, "active", supersedes_id
         ))
 
     def _is_blocked_memory(self, memory: ExtractedMemory) -> str | None:
