@@ -146,3 +146,59 @@ def test_underscore_in_query_is_matched_literally_not_as_wildcard(setup):
     )
     results = retriever.retrieve_relevant_memories("abc_def")
     assert [r["value"] for r in results] == ["abc_def"]
+
+
+def test_short_keywords_are_matched(setup):
+    store, retriever, _ = setup
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user.mother", predicate="name", value="Asha",
+            memory_type="relationship", importance=0.6, confidence=1.0,
+        ),
+        source_text="I called my mom Asha yesterday",
+    )
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="travel_target", value="UK",
+            memory_type="plan", importance=0.5, confidence=1.0,
+        ),
+        source_text="Planning a trip to UK",
+    )
+    assert "Asha" in [r["value"] for r in retriever.retrieve_relevant_memories("how is my mom?")]
+    assert "UK" in [r["value"] for r in retriever.retrieve_relevant_memories("trip to UK")]
+
+
+def test_stop_words_including_user_do_not_match_unrelated_memories(setup):
+    store, retriever, _ = setup
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="instrument", value="trumpet",
+            memory_type="preference", importance=0.4, confidence=1.0,
+        ),
+        source_text="I play trumpet",
+    )
+    assert retriever.retrieve_relevant_memories("tell user something") == []
+    assert retriever.retrieve_relevant_memories("what is that thing") == []
+
+
+def test_whole_word_matching_rejects_substrings_and_splits_underscores(setup):
+    store, retriever, _ = setup
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="pet_peeve", value="loud chewing",
+            memory_type="preference", importance=0.4, confidence=1.0,
+        ),
+        source_text="loud chewing bothers me",
+    )
+    store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="book", value="cataloging history",
+            memory_type="preference", importance=0.4, confidence=1.0,
+        ),
+        source_text="Reading cataloging history",
+    )
+    # Substring 'cat' must not match 'cataloging', 'pet' must match 'pet_peeve', 'color' must match 'favorite_color'
+    assert "cataloging history" not in [r["value"] for r in retriever.retrieve_relevant_memories("cat")]
+    assert "loud chewing" in [r["value"] for r in retriever.retrieve_relevant_memories("pet")]
+    assert "blue" in [r["value"] for r in retriever.retrieve_relevant_memories("color")]
+    assert "loud chewing" not in [r["value"] for r in retriever.retrieve_relevant_memories("what is that thing with rockets")]

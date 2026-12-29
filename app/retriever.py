@@ -2,15 +2,39 @@ import re
 import sqlite3
 from .init_db import DB_PATH
 
+STOP_WORDS = frozenset({
+    "user",
+    "a", "an", "the", "and", "or", "but", "if", "in", "on", "at", "to", "for",
+    "of", "with", "by", "from", "as", "is", "am", "are", "was", "were", "be",
+    "been", "being", "do", "does", "did", "have", "has", "had", "my", "me",
+    "your", "you", "our", "us", "his", "her", "its", "their", "them", "this",
+    "that", "these", "those", "it", "he", "she", "we", "they", "who", "whom",
+    "what", "which", "where", "when", "why", "how", "can", "could", "will",
+    "would", "shall", "should", "may", "might", "must", "about", "into",
+    "over", "after", "before", "between", "so", "no", "not", "very", "just",
+    "now", "still", "tell", "something", "thing", "things", "all", "any",
+    "some", "there", "here",
+})
+
+
+def _extract_field_tokens(text: str) -> tuple[set[str], set[str]]:
+    raw_tokens = set(re.findall(r"\b\w+\b", text.lower()))
+    split_tokens = set()
+    for token in raw_tokens:
+        if "_" in token:
+            split_tokens.update(part for part in token.split("_") if part)
+    return raw_tokens, split_tokens
+
+
 class MemoryRetriever:
     def __init__(self, db_path=DB_PATH):
         self.db_path = db_path
         
     def retrieve_relevant_memories(self, query: str, top_k: int = 3):
-        # MVP Retrieval Strategy: Keyword matching + importance + recency
+        # MVP Retrieval Strategy: Whole-word keyword matching + importance + recency
         keywords = {
             word for word in re.findall(r"\b\w+\b", query.lower())
-            if len(word) > 3
+            if len(word) >= 2 and word not in STOP_WORDS
         }
         
         conn = sqlite3.connect(self.db_path)
@@ -45,12 +69,16 @@ class MemoryRetriever:
         
         for row in rows:
             memory = dict(row)
-            # Keyword score — search across all textual fields
+            # Whole-word keyword score across textual fields (split on '_' for non-underscore queries)
             text_to_search = (
                 f"{memory['subject']} {memory['predicate']} {memory['value']} "
                 f"{memory.get('source_text') or ''} {memory.get('memory_type') or ''}"
-            ).lower()
-            keyword_score = sum(1 for kw in keywords if kw in text_to_search) * 1.5
+            )
+            raw_tokens, split_tokens = _extract_field_tokens(text_to_search)
+            keyword_score = sum(
+                1 for kw in keywords
+                if (kw in raw_tokens if "_" in kw else (kw in raw_tokens or kw in split_tokens))
+            ) * 1.5
             
             # Recency penalty
             days_old = memory.get('days_old')

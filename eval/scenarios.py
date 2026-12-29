@@ -32,6 +32,18 @@ SCENARIOS = [
                 "source_text": "I work at Acme Corp as a backend engineer.",
             },
             {
+                "action": "insert",
+                "memory": {
+                    "subject": "user",
+                    "predicate": "instrument",
+                    "value": "trumpet",
+                    "memory_type": "preference",
+                    "importance": 0.4,
+                    "confidence": 1.0,
+                },
+                "source_text": "I play trumpet on weekends.",
+            },
+            {
                 "action": "assert_active",
                 "expected": {"subject": "user", "predicate": "employer", "value": "Acme Corp"},
             },
@@ -39,6 +51,7 @@ SCENARIOS = [
                 "action": "assert_retrieval",
                 "query": "Where does the user work?",
                 "expected_values": ["Acme Corp"],
+                "unexpected_values": ["trumpet"],
             },
         ],
     },
