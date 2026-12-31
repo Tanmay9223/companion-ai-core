@@ -389,3 +389,39 @@ def test_source_text_is_capped_at_2000_chars(store):
     )
     null_stored = store.get_all_active_memories(subject="user", predicate="note_null")
     assert null_stored[0]["source_text"] is None
+
+
+def test_case_insensitive_subject_and_predicate_supersedes_and_dedups(store):
+    first_id, st1 = store.insert_memory(
+        ExtractedMemory(
+            subject="user.sister.Neha", predicate="city", value="Pune",
+            memory_type="identity", importance=0.7, confidence=1.0,
+        ),
+        "Neha lives in Pune",
+    )
+    _, st_dup = store.insert_memory(
+        ExtractedMemory(
+            subject="user.sister.neha", predicate="City", value="pune",
+            memory_type="identity", importance=0.7, confidence=1.0,
+        ),
+        "Neha still in Pune",
+    )
+    second_id, st2 = store.insert_memory(
+        ExtractedMemory(
+            subject="user.sister.neha", predicate="City", value="Delhi",
+            memory_type="identity", importance=0.7, confidence=1.0,
+        ),
+        "Neha moved to Delhi",
+    )
+
+    assert (st1, st_dup, st2) == ("new", "duplicate", "superseded")
+    active = store.get_all_active_memories()
+    assert len(active) == 1
+    assert active[0]["id"] == second_id
+    assert active[0]["value"] == "Delhi"
+
+    # Existing row casing is not rewritten
+    all_rows = {m["id"]: m for m in store.get_all_memories_with_status()}
+    assert all_rows[first_id]["subject"] == "user.sister.Neha"
+    assert all_rows[first_id]["predicate"] == "city"
+    assert all_rows[first_id]["status"] == "superseded"

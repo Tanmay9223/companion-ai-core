@@ -51,8 +51,8 @@ class MemoryStore:
         
         # Phase 4: Contradiction & Duplicate Resolution
         cursor.execute(
-            "SELECT id, value FROM memories WHERE subject = ? AND predicate = ? AND status = 'active'", 
-            (memory.subject, memory.predicate)
+            "SELECT id, value FROM memories WHERE lower(subject) = lower(?) AND lower(predicate) = lower(?) AND status = 'active'",
+            (memory.subject, memory.predicate),
         )
         existing = cursor.fetchall()
         
