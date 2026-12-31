@@ -1,5 +1,7 @@
 import json
 import logging
+from logging.handlers import RotatingFileHandler
+import os
 from .llm_adapter import LLMAdapter
 from .init_db import init_db
 from .extractor import MemoryExtractor
@@ -8,13 +10,33 @@ from .retriever import MemoryRetriever
 from .persona_manager import PersonaManager
 from .conversation_history import ConversationHistory
 
-# Configure file logging for debugging behind the scenes
-logging.basicConfig(
-    filename='companion.log',
-    filemode='a',
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    level=logging.INFO
-)
+logger = logging.getLogger("companion_ai")
+
+
+def _configure_logging() -> str:
+    """Configure private rotating file logging inside main() (mode 0600)."""
+    log_path = os.environ.get("LOG_PATH", "companion.log")
+    log_dir = os.path.dirname(log_path)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+    fd = os.open(log_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    os.close(fd)
+    os.chmod(log_path, 0o600)
+
+    handler = RotatingFileHandler(
+        log_path,
+        maxBytes=1_048_576,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    for existing in list(logger.handlers):
+        logger.removeHandler(existing)
+        existing.close()
+    logger.addHandler(handler)
+    return log_path
 
 
 def print_help():
@@ -54,6 +76,8 @@ def build_system_prompt(persona: PersonaManager, relevant_memories: list[dict]) 
 
 
 def main():
+    _configure_logging()
+    log_content = os.environ.get("LOG_CONTENT") == "1"
     print("Starting Companion-AI CLI...")
     init_db()
 
@@ -80,7 +104,7 @@ def main():
         print(f"[Session] Restored {len(recent)} prior conversation turns.")
 
     print()
-    logging.info("=== New CLI Session Started ===")
+    logger.info("=== New CLI Session Started ===")
 
     while True:
         try:
@@ -91,7 +115,7 @@ def main():
             # --- Handle slash commands ---
             if user_input == "/exit":
                 print("Goodbye!")
-                logging.info("Session ended by user.")
+                logger.info("Session ended by user.")
                 break
 
             if user_input == "/memories":
@@ -145,15 +169,18 @@ def main():
 
             # 1. Retrieve relevant active memories
             relevant_memories = retriever.retrieve_relevant_memories(user_input, top_k=5)
-            logging.info(f"User Input: {user_input}")
-            logging.info(f"Retrieved Memories: {relevant_memories}")
+            logger.info("Retrieved %d memories (input_chars=%d)", len(relevant_memories), len(user_input))
+            if log_content:
+                logger.info("User Input: %s", user_input)
+                logger.info("Retrieved Memories: %s", relevant_memories)
 
             # 2. Build system prompt: persona + retrieved memories with JSON data boundary
             system_prompt = build_system_prompt(persona, relevant_memories)
 
             if debug_mode:
-                logging.info(f"System prompt: {system_prompt}")
-                logging.info(f"Context length: {len(system_prompt)}")
+                logger.info("Context length: %d", len(system_prompt))
+                if log_content:
+                    logger.info("System prompt: %s", system_prompt)
                 print(f"\n[Debug] System prompt ({len(system_prompt)} chars):")
                 print(f"  Retrieved {len(relevant_memories)} memories")
                 for m in relevant_memories:
@@ -168,7 +195,9 @@ def main():
             response = adapter.generate_response(
                 system_prompt, user_input, history=recent_turns
             )
-            logging.info(f"Syra Response: {response}")
+            logger.info("Generated response (%d chars)", len(response))
+            if log_content:
+                logger.info("Syra Response: %s", response)
             print(f"\nSyra: {response}\n")
 
             # 4. Persist conversation turns
@@ -178,9 +207,16 @@ def main():
             # 5. Extract memories from user input
             print("[Saving to memory...]")
             extraction = extractor.extract_memories(user_input)
-            logging.info(f"Extraction Result: {extraction}")
+            logger.info(
+                "Extraction complete: memory_worthy=%s count=%d",
+                extraction.is_memory_worthy,
+                len(extraction.memories),
+            )
+            if log_content:
+                logger.info("Extraction Result: %s", extraction)
             if extraction.is_memory_worthy:
                 results = store.insert_memories(extraction.memories, source_text=user_input)
+                logger.info("Memory statuses: %s", [status for _, _, status in results])
                 if debug_mode:
                     for memory, mem_id, status in results:
                         print(

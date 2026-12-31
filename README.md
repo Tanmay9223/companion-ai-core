@@ -37,7 +37,7 @@ python -m app
 
 ## Debugging & Inspection
 
-1. **`companion.log`:** Logs retrieved memories, constructed system prompts, LLM responses, and extracted facts.
+1. **`companion.log` (or `LOG_PATH`):** Created on startup with mode `0600` using a rotating file handler. By default it logs only counts, statuses, and errors; set `LOG_CONTENT=1` only when intentionally debugging message content, retrieved memories, system prompts, replies, or extracted facts.
 2. **`/debug` Command:** Toggles live console printing of retrieved context and memory statuses (`new`, `duplicate`, `superseded`, `blocked_*`).
 3. **`/memories` & `/history` Commands:** Inspect active vs. historical/superseded/expired SQLite rows (`python -m app.inspect_memory` inspects offline).
 
