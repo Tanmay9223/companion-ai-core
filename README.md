@@ -31,7 +31,7 @@ python -m app
 ## Runtime Guardrails
 
 - **Schema Validation (`app/schema.py`):** Enforces non-blank bounded strings for `subject`, `predicate`, and `value`, and restricts `memory_type` to allowed categories (`identity`, `relationship`, `employment`, `preference`, `plan`, `goal`, `event`, `interest`).
-- **Persona & Confidence Write-Gates (`app/memory_store.py`):** Rejects candidate writes targeting protected `companion`/`syra` invariants (`blocked_persona_invariant`) and drops low-confidence extractions below `0.5` (`blocked_low_confidence`).
+- **Persona & Confidence Write-Gates (`app/memory_store.py`):** Allows writes only for subject `user` or `user.*` (rejecting all other subjects with `blocked_persona_invariant`) and drops low-confidence extractions below `0.5` (`blocked_low_confidence`).
 - **Prompt-Injection Boundaries (`app/extractor.py`, `app/cli.py`):** Separates extraction instructions (`system`/`system_instruction`) from untrusted `<user_message>` payloads and wraps retrieved memories inside read-only `<memories_json>` blocks.
 - **Post-Generation Persona Check (`app/llm_adapter.py`):** Detects generic AI boilerplate (`"As an AI language model..."`), runs one constrained retry, and falls back cleanly in character if drift persists.
 

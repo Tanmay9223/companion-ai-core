@@ -4,10 +4,6 @@ import datetime
 from .init_db import DB_PATH
 from .schema import ExtractedMemory
 
-_PROTECTED_COMPANION_SUBJECTS = frozenset({"companion", "syra"})
-_PROTECTED_COMPANION_PREDICATES = frozenset({
-    "name", "backstory", "physical_body", "identity", "traits", "invariants", "personality",
-})
 MULTI_VALUED = frozenset({"hobby", "preference", "plan", "goal", "opinion", "interest", "event"})
 MAX_SOURCE_TEXT_LENGTH = 2000
 
@@ -38,17 +34,11 @@ class MemoryStore:
         ))
 
     def _is_blocked_memory(self, memory: ExtractedMemory) -> str | None:
-        """Enforce confidence floor and protect canonical companion persona invariants."""
+        """Enforce confidence floor and allow writes only in the user namespace."""
         if memory.confidence < self.min_confidence:
             return "blocked_low_confidence"
         subj_lower = memory.subject.strip().lower()
-        pred_lower = memory.predicate.strip().lower()
-        if not (subj_lower == "user" or subj_lower.startswith("user.")) and (
-            subj_lower in _PROTECTED_COMPANION_SUBJECTS
-            or subj_lower.startswith("companion.")
-            or subj_lower.startswith("syra.")
-            or pred_lower in _PROTECTED_COMPANION_PREDICATES
-        ):
+        if not (subj_lower == "user" or subj_lower.startswith("user.")):
             return "blocked_persona_invariant"
         return None
 

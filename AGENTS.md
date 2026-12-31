@@ -38,7 +38,7 @@ Build a companion-style conversational AI (`Syra`) with a durable, inspectable S
 2. **Structured Memory & Historical Retention:** Store facts as `(subject, predicate, value, status)`; mark contradicted facts `superseded` with `supersedes_id` instead of deleting them, and preserve `source_text` provenance.
 3. **Canonical Persona & Write-Gate Protection:**
    - `config/persona.yaml` always outranks conversation history.
-   - `MemoryStore` blocks writes targeting protected `companion`/`syra` invariants (`blocked_persona_invariant`) and drops speculative facts below `min_confidence` (`0.5`, `blocked_low_confidence`).
+   - `MemoryStore` allows writes only for subject `user` or `user.*` (returning `blocked_persona_invariant` for all other subjects) and drops speculative facts below `min_confidence` (`0.5`, `blocked_low_confidence`).
 4. **Prompt-Injection Boundaries:**
    - `MemoryExtractor` keeps extraction rules in the `system` / `system_instruction` role and wraps untrusted user text inside `<user_message>...</user_message>`.
    - `app/cli.py::build_system_prompt()` serializes retrieved memories inside `<memories_json>...</memories_json>` as read-only data, never raw system instructions.

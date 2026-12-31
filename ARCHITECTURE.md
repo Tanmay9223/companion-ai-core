@@ -27,7 +27,7 @@ The lifecycle of a single user message follows these steps:
 6. **Build Constrained Model Context**: `build_system_prompt()` in `app/cli.py` formats the persona header plus retrieved memories serialized inside a read-only `<memories_json>...</memories_json>` boundary, paired with recent `ConversationHistory` turns.
 7. **Generate & Guard Companion Response**: `LLMAdapter` calls the model and runs a post-generation persona-drift check (retrying once with a stricter reminder and falling back in-character if generic AI boilerplate persists).
 8. **Extract Candidate Memories**: `MemoryExtractor` sends instructions in the `system` / `system_instruction` role and wraps untrusted user text in `<user_message>...</user_message>`, validating output via Pydantic `ExtractedMemory` constraints.
-9. **Enforce Write-Gates & Resolve Contradictions**: `MemoryStore` blocks writes targeting protected `companion`/`syra` invariants (`blocked_persona_invariant`) or below `min_confidence` (`0.5`), detects case/whitespace-normalized duplicates, and marks contradicted `(subject, predicate)` facts `superseded` via `supersedes_id`.
+9. **Enforce Write-Gates & Resolve Contradictions**: `MemoryStore` accepts only subject `user` or `user.*` (blocking all other subjects with `blocked_persona_invariant`) and rejects writes below `min_confidence` (`0.5`), detects case/whitespace-normalized duplicates, and marks contradicted `(subject, predicate)` facts `superseded` via `supersedes_id`.
 10. **Persist Memory Changes**: The Memory Store commits the new/updated records to SQLite.
 11. **Persist Minimal Session Metadata**: The conversation turn is saved to the session history.
 12. **Return Response**: The generated response is displayed to the user.
