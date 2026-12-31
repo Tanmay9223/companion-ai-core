@@ -22,7 +22,7 @@ def store(db_path):
     return MemoryStore(db_path=db_path)
 
 
-def _insert_old_memory(db_path, subject, predicate, value, memory_type, days_old, status="active"):
+def _insert_old_memory(db_path, subject, predicate, value, memory_type, days_old, status="active", importance=0.5):
     old_date = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days_old)).isoformat()
     conn = sqlite3.connect(db_path)
     mem_id = str(uuid.uuid4())
@@ -32,7 +32,7 @@ def _insert_old_memory(db_path, subject, predicate, value, memory_type, days_old
                source_text, importance, created_at, updated_at, last_accessed_at, status
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (mem_id, "user", subject, predicate, value, memory_type,
-         value, 0.5, old_date, old_date, old_date, status),
+         value, importance, old_date, old_date, old_date, status),
     )
     conn.commit()
     conn.close()
@@ -77,3 +77,50 @@ def test_decay_rejects_negative_and_handles_zero_days(db_path, store):
 
     _insert_old_memory(db_path, "user", "call", "Call bank", "plan", 1)
     assert store.decay_stale_memories(max_age_days=0) == 1
+
+
+def test_decay_protects_high_importance_and_reconfirmed_plans(db_path, store):
+    import json
+
+    _insert_old_memory(db_path, "user", "event", "got married", "event", 31, importance=1.0)
+    _insert_old_memory(db_path, "user", "milestone", "graduated", "event", 31, importance=0.8)
+    plan_id = _insert_old_memory(db_path, "user", "plan", "go to Paris", "plan", 31, importance=0.5)
+    accessed_only_id = _insert_old_memory(db_path, "user", "errand", "buy lamp", "plan", 31, importance=0.5)
+
+    # Record timestamps before duplicate re-confirmation
+    conn = sqlite3.connect(db_path)
+    orig_created, orig_updated = conn.execute(
+        "SELECT created_at, updated_at FROM memories WHERE id = ?", (plan_id,)
+    ).fetchone()
+    # Bump only last_accessed_at on the unconfirmed plan — must still expire
+    conn.execute(
+        "UPDATE memories SET last_accessed_at = ? WHERE id = ?",
+        (datetime.datetime.now(datetime.UTC).isoformat(), accessed_only_id),
+    )
+    conn.commit()
+    conn.close()
+
+    dup_id, dup_status = store.insert_memory(
+        ExtractedMemory(
+            subject="user", predicate="plan", value="go to Paris",
+            memory_type="plan", importance=0.5, confidence=1.0,
+        ),
+        "Still planning to go to Paris",
+    )
+    assert dup_id == plan_id
+    assert dup_status == "duplicate"
+
+    conn = sqlite3.connect(db_path)
+    created_after, updated_after, metadata_raw = conn.execute(
+        "SELECT created_at, updated_at, metadata FROM memories WHERE id = ?", (plan_id,)
+    ).fetchone()
+    conn.close()
+    assert created_after == orig_created
+    assert updated_after == orig_updated
+    assert metadata_raw is not None
+    assert "last_confirmed_at" in json.loads(metadata_raw)
+
+    expired = store.decay_stale_memories(max_age_days=30)
+    assert expired == 1
+    active_values = {m["value"] for m in store.get_all_active_memories()}
+    assert active_values == {"got married", "graduated", "go to Paris"}

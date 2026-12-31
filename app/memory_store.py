@@ -61,8 +61,11 @@ class MemoryStore:
             for old_mem in existing:
                 if old_mem["value"].strip().lower() == new_val:
                     cursor.execute(
-                        "UPDATE memories SET last_accessed_at = ? WHERE id = ?",
-                        (now, old_mem["id"]),
+                        """UPDATE memories
+                           SET last_accessed_at = ?,
+                               metadata = json_set(COALESCE(metadata, '{}'), '$.last_confirmed_at', ?)
+                           WHERE id = ?""",
+                        (now, now, old_mem["id"]),
                     )
                     return old_mem["id"], "duplicate"
 
@@ -189,7 +192,8 @@ class MemoryStore:
                SET status = 'expired', updated_at = ?
                WHERE status = 'active'
                  AND memory_type IN ('plan', 'event')
-                 AND created_at < ?""",
+                 AND importance < 0.8
+                 AND COALESCE(json_extract(metadata, '$.last_confirmed_at'), created_at) < ?""",
             (now.isoformat(), cutoff),
         )
         expired_count = cursor.rowcount
